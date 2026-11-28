@@ -1,0 +1,11 @@
+{
+  "scanned": "2026-11-27",
+  "findings": {
+    "product": "src/App.tsx renders the existing overview and advice screens, with a shared sticky header and settings drawer.",
+    "material": "src/Dashboard.tsx and src/Analysis.tsx present local operating figures, period comparisons, and the evidence behind a diagnosis.",
+    "framework": "package.json specifies React, TypeScript, Vite, and ECharts.",
+    "palette": "src/styles/tokens.css defines the pale yellow paper surfaces and the existing font preferences."
+  },
+  "preserve": ["Overview and advice entry points", "Data and diagnosis workflows", "Pale yellow and the user's font settings"],
+  "introduce": ["Compact navigation with active underlines", "One ruled surface for the three period metrics", "Explicit speaker labels in the conversation"]
+}

@@ -1,0 +1,383 @@
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { ArrowRight, ArrowUp, CalendarDays, ChevronDown, ClipboardList, FileSearch, FileSpreadsheet, PanelLeft, Paperclip, RotateCcw, Square, Store, Terminal, TriangleAlert, X } from 'lucide-react';
+import { AnalysisHistory, AnalysisMessage } from './AnalysisMessage';
+import { TaskDialog, TaskSidebar, type TaskOperation } from './AnalysisTasksView';
+import { taskTitle } from './analysisTasks';
+import { ComposerSkills } from './ComposerSkills';
+import { ComposerModels } from './ComposerModels';
+import { ClarificationDialog } from './ClarificationDialog';
+import type { ThinkingLevel } from './modelOptions';
+import { actionFor, actionStatuses, type ActionStatus, type Call } from './demo';
+import { formatMetric, formatRange, incompleteNotice, isComparable, metricKeys, metrics, percentChange, timeSlots, type Context, type Dataset } from './orders';
+import type { AnalysisState } from './useAnalysis';
+import { Delta } from './ui';
+import { attachmentAccept, readPiAttachment, type PiAttachment, type SavedModel, type SkillInfo, type UpdatePi } from './piApi';
+
+const starterQuestions = ['最近生意怎么变差了？', '近 7 天的客单价变了吗？'];
+const callStatuses = { ok: '成功', missing: '明细缺失', error: '失败' };
+const compactLayout = '(max-width: 48rem)';
+
+const TraceEntry = memo(function TraceEntry({ call }: { call: Call }) {
+  const [expanded, setExpanded] = useState(false);
+  return (
+    <details className="trace-entry" onToggle={(event) => setExpanded(event.currentTarget.open)}>
+      <summary>
+        <Terminal size={15} aria-hidden="true" />
+        <span>{call.label}</span>
+        <span className={`call-status call-${call.status}`}>{callStatuses[call.status]}</span>
+        <ChevronDown size={14} aria-hidden="true" />
+      </summary>
+      {expanded && <div className="trace-body">
+        <code>{call.tool}</code>
+        <h4>请求参数</h4>
+        <pre tabIndex={0}>{JSON.stringify(call.input, null, 2)}</pre>
+        <h4>返回结果</h4>
+        <pre tabIndex={0}>{JSON.stringify(call.output, null, 2)}</pre>
+      </div>}
+    </details>
+  );
+});
+
+const ToolTrace = memo(function ToolTrace({ calls }: { calls: Call[] }) {
+  return (
+    <div className="trace-list">
+      {calls.map((call, index) => <TraceEntry key={`${call.tool}-${index}`} call={call} />)}
+    </div>
+  );
+});
+
+function ActionView({ flow }: { flow: AnalysisState }) {
+  const { active } = flow;
+  if (!active || active.report.detailStatus === 'error') return null;
+  const { report, status, confirmation, review } = active;
+  const action = actionFor(report, confirmation);
+  const showConfirmation = report.detailStatus === 'ok' && report.dimension === 'time_slot' && Boolean(report.insight.series && report.insight.series.current < report.insight.series.previous);
+
+  return (
+    <section className="report-section" aria-labelledby="action-heading">
+      <div className="report-section-title"><ClipboardList size={18} aria-hidden="true" /><h3 id="action-heading">下一步行动</h3></div>
+      <div className="action-title"><h4>{action.title}</h4><span>{action.type}</span></div>
+      <p>{action.detail}</p>
+      <dl className="review-metadata">
+        <div><dt>何时回看</dt><dd>{action.when}</dd></div>
+        <div><dt>观察指标</dt><dd>{action.watch}</dd></div>
+      </dl>
+      {showConfirmation && (
+        <div className="action-controls">
+          <p>你核实到的库存情况</p>
+          <div className="chip-group" role="group" aria-label="核实库存情况">
+            <button className="button button-outline" type="button" aria-pressed={confirmation === 'stockout'} onClick={() => flow.confirm('stockout')}>确认提前售罄</button>
+            <button className="button button-outline" type="button" aria-pressed={confirmation === 'stock-ok'} onClick={() => flow.confirm('stock-ok')}>库存正常</button>
+          </div>
+        </div>
+      )}
+      <div className="action-controls">
+        <p>记录执行状态</p>
+        <div className="chip-group" role="group" aria-label="行动执行状态">
+          {(Object.keys(actionStatuses) as ActionStatus[]).map((key) => (
+            <button className="button button-outline" type="button" aria-pressed={status === key} onClick={() => flow.setStatus(key)} key={key}>{actionStatuses[key]}</button>
+          ))}
+        </div>
+      </div>
+      {status === 'done' && report.context.sourceKind === 'demo' && (
+        <div className="review-result">
+          <button className="button button-primary" type="button" onClick={flow.runReview}><RotateCcw size={15} aria-hidden="true" />回看模拟指标</button>
+          {review && <p role="status">{review.text}</p>}
+        </div>
+      )}
+      {status === 'done' && report.context.sourceKind === 'import' && <p className="review-result">导入后续订单后，可用同一门店和筛选条件比较行动后的指标。</p>}
+    </section>
+  );
+}
+
+function Evidence({ flow, context }: { flow: AnalysisState; context: Context }) {
+  const { active, pending } = flow;
+  const report = active?.report;
+  const sourceChanged = report && (context.datasetId !== report.context.datasetId || context.filters.channel !== report.context.filters.channel || context.filters.timeSlot !== report.context.filters.timeSlot);
+
+  if (!report && !flow.liveCalls.length) return null;
+
+  return (
+    <details className="panel evidence-panel" id="diagnosis-result" aria-labelledby="result-heading">
+      <summary className="evidence-summary">
+        <FileSearch size={17} aria-hidden="true" />
+        <h2 id="result-heading">{report ? '诊断结果' : '查数过程'}</h2>
+        {report && <span className="evidence-caption">{report.detailStatus === 'error' ? '明细查询失败' : formatRange(report.context.current, true)}</span>}
+        <ChevronDown className="evidence-chevron" size={15} aria-hidden="true" />
+      </summary>
+      {flow.liveCalls.length > 0 && <section className="report-section" aria-label="本轮工具调用"><ToolTrace calls={flow.liveCalls} /></section>}
+      {active && report && (
+        <>
+          <section className="report-section report-overview">
+            <p className="report-period"><CalendarDays size={15} aria-hidden="true" />{formatRange(report.context.current)}<span>对比 {formatRange(report.context.previous)}</span></p>
+            <p className="report-source">{report.context.sourceLabel}{report.context.filters.channel ? ` / ${report.context.filters.channel}` : ''}{report.context.filters.timeSlot ? ` / ${timeSlots[report.context.filters.timeSlot]}` : ''}</p>
+            {sourceChanged && (
+              <div className="report-context-change">
+                <span>数据来源或筛选已更改。</span>
+                <button type="button" className="text-button" disabled={pending} onClick={flow.recheck}>用当前条件重查 <ArrowRight size={15} aria-hidden="true" /></button>
+              </div>
+            )}
+            <h3>{report.insight.title}</h3>
+            <p>{report.insight.body}</p>
+            {report.detailStatus === 'ok' && report.insight.series && report.insight.series.current < report.insight.series.previous && (
+              <p className="report-unconfirmed">
+                {active.confirmation === 'stockout' && <><strong>店主已核实</strong> 热销单品曾提前售罄。</>}
+                {active.confirmation === 'stock-ok' && <><strong>店主已核实</strong> 库存正常，渠道状态待核对。</>}
+                {!active.confirmation && <><strong>待核实</strong> {report.dimension === 'time_slot' ? '下午是否提前售罄或有渠道暂停接单。' : '点心供给和菜单推荐是否有变化。'}</>}
+              </p>
+            )}
+            <div className="table-scroll" role="region" aria-label="诊断指标" tabIndex={0}><table className="result-table">
+              <thead><tr><th scope="col">指标</th><th scope="col">本期</th><th scope="col">对比期</th><th scope="col">变化</th></tr></thead>
+              <tbody>{metricKeys.map((key) => (
+                <tr key={key}>
+                  <th scope="row">{metrics[key]}</th>
+                  <td>{formatMetric(key, report.summary.current[key], true)}</td><td>{formatMetric(key, report.summary.previous[key], true)}</td>
+                  <td><Delta value={isComparable(report.summary) ? percentChange(report.summary.current[key], report.summary.previous[key]) : null}
+                    label={incompleteNotice(report.summary) ? '覆盖不足' : report.summary.previous[key] === 0 ? '基数为 0' : undefined} /></td>
+                </tr>
+              ))}</tbody>
+            </table></div>
+            {report.detailStatus === 'error' && (
+              <div className="report-error">
+                <p role="status"><TriangleAlert size={16} aria-hidden="true" />{pending ? '正在重试明细查询' : '时段或商品明细未取得'}</p>
+                <button type="button" className="button button-outline" disabled={Boolean(pending)} onClick={flow.retry}><RotateCcw size={15} aria-hidden="true" />重试明细</button>
+              </div>
+            )}
+          </section>
+          <section className="report-section" aria-labelledby="trace-heading">
+            <div className="report-section-title"><Terminal size={18} aria-hidden="true" /><h3 id="trace-heading">查数过程</h3></div>
+            <ToolTrace calls={active.review ? [...report.calls, active.review.call] : report.calls} />
+          </section>
+          <ActionView flow={flow} />
+        </>
+      )}
+    </details>
+  );
+}
+
+export default function Analysis({ flow, dataset, context, skills, models, selectModel, thinkingLevel, selectThinkingLevel, updatePi, openSettings, onImport, headingRef }: {
+  flow: AnalysisState; dataset: Dataset; context: Context; skills: SkillInfo[];
+  models: SavedModel[]; selectModel: (id: string) => void; updatePi: UpdatePi; openSettings: (trigger?: HTMLElement) => void; onImport: () => void;
+  thinkingLevel?: ThinkingLevel; selectThinkingLevel: (level?: ThinkingLevel) => void;
+  headingRef: (heading: HTMLHeadingElement | null) => void;
+}) {
+  const [input, setInput] = useState('');
+  const [attachments, setAttachments] = useState<PiAttachment[]>([]);
+  const [skill, setSkill] = useState('');
+  const [attachmentError, setAttachmentError] = useState('');
+  const [reading, setReading] = useState(false);
+  const [compact, setCompact] = useState(() => window.matchMedia(compactLayout).matches);
+  const [sidebarVisible, setSidebarVisible] = useState(!compact);
+  const [operation, setOperation] = useState<TaskOperation | null>(null);
+  const [dismissedQuestion, setDismissedQuestion] = useState<string | null>(null);
+  const targetTask = operation ? flow.tasks.find((item) => item.id === operation.id) : undefined;
+  const messageList = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+  const questionField = useRef<HTMLTextAreaElement>(null);
+  const filePicker = useRef<HTMLInputElement>(null);
+  const sidebarToggle = useRef<HTMLButtonElement>(null);
+  const newTaskButton = useRef<HTMLButtonElement>(null);
+  const clarifyButton = useRef<HTMLButtonElement>(null);
+  const title = useRef<HTMLHeadingElement>(null);
+  const captureTitle = useCallback((heading: HTMLHeadingElement | null) => {
+    title.current = heading;
+    headingRef(heading);
+  }, [headingRef]);
+  const { task, messages, liveAnswer, liveCalls, notice, question, pending, analysisDataset } = flow;
+  const name = task && taskTitle(task);
+  const activeContext = task?.context ?? context;
+  const selectedSkill = skills.some((item) => item.name === skill) ? skill : '';
+
+  useLayoutEffect(() => { following.current = true; }, [task?.id]);
+  useLayoutEffect(() => {
+    const element = messageList.current;
+    if (element && following.current) element.scrollTop = element.scrollHeight;
+  }, [task?.id, messages, liveAnswer, liveCalls, notice, pending, question?.id]);
+
+  useEffect(() => {
+    const query = window.matchMedia(compactLayout);
+    function adapt(event: MediaQueryListEvent) {
+      setCompact(event.matches);
+      setSidebarVisible(!event.matches);
+    }
+    query.addEventListener('change', adapt);
+    return () => query.removeEventListener('change', adapt);
+  }, []);
+
+  function closeSidebar() {
+    setSidebarVisible(false);
+    window.requestAnimationFrame(() => sidebarToggle.current?.focus());
+  }
+
+  function openSidebar() {
+    setSidebarVisible(true);
+    window.requestAnimationFrame(() => newTaskButton.current?.focus());
+  }
+
+  function clearComposer() {
+    setInput('');
+    setAttachments([]);
+    setSkill('');
+    setAttachmentError('');
+  }
+
+  function switchTask(id?: string) {
+    if (reading) return;
+    if (id === task?.id && id) {
+      if (compact) closeSidebar();
+      return;
+    }
+    if (id) flow.openTask(id);
+    else flow.newTask();
+    setDismissedQuestion(null);
+    clearComposer();
+    if (compact) setSidebarVisible(false);
+    window.requestAnimationFrame(() => (id || compact ? title.current : questionField.current)?.focus({ preventScroll: true }));
+  }
+
+  function closeTaskDialog(deleted = false) {
+    const trigger = deleted ? newTaskButton.current : operation?.trigger;
+    setOperation(null);
+    window.requestAnimationFrame(() => (trigger?.getClientRects().length ? trigger : sidebarToggle.current)?.focus({ preventScroll: true }));
+  }
+
+  function confirmTaskOperation(name: string) {
+    if (!operation) return;
+    if (operation.action === 'rename') {
+      flow.renameTask(operation.id, name);
+      closeTaskDialog();
+    } else {
+      flow.deleteTask(operation.id);
+      if (operation.id === task?.id) clearComposer();
+      closeTaskDialog(true);
+    }
+  }
+
+  function send(event: FormEvent) {
+    event.preventDefault();
+    if ((!input.trim() && !attachments.length) || question || pending || reading) return;
+    if (!flow.model && attachments.length) { openSettings(); return; }
+    if (flow.model && !flow.model.vision && attachments.some((file) => 'data' in file)) {
+      setAttachmentError('当前模型不支持图片输入，请切换模型或移除图片。');
+      return;
+    }
+    following.current = true;
+    flow.send(input.trim() || '请分析这些附件。', flow.model ? attachments : [], flow.model ? selectedSkill : undefined);
+    setInput('');
+    setAttachments([]);
+    setAttachmentError('');
+    if (!task) window.requestAnimationFrame(() => questionField.current?.focus({ preventScroll: true }));
+  }
+
+  function submitOnEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+      event.preventDefault();
+      event.currentTarget.form?.requestSubmit();
+    }
+  }
+
+  async function addFiles(files: File[]) {
+    if (!files.length) return;
+    if (files.length + attachments.length > 3) { setAttachmentError('每条消息最多添加 3 个附件。'); return; }
+    setReading(true);
+    setAttachmentError('');
+    try { const added = await Promise.all(files.map(readPiAttachment)); setAttachments((current) => [...current, ...added]); }
+    catch (error) { setAttachmentError((error as Error).message); }
+    finally { setReading(false); }
+  }
+
+  const composer = (
+    <form className="composer" onSubmit={send}>
+      <input type="file" hidden ref={filePicker} accept={attachmentAccept} multiple onChange={(event) => {
+        const files = [...(event.target.files ?? [])];
+        event.target.value = '';
+        void addFiles(files);
+      }} />
+      <label htmlFor="shop-question" className="visually-hidden">经营问题</label>
+      <textarea id="shop-question" name="question" rows={3} placeholder={task ? '继续这个分析…' : '例如：这周营业额怎么降了？'} value={input} maxLength={180} disabled={Boolean(question)}
+        onChange={(event) => setInput(event.target.value)} onKeyDown={submitOnEnter} autoComplete="off" ref={questionField} />
+      <div className="composer-controls">
+        {attachments.length > 0 && <ul className="composer-attachments" aria-label="待发送附件">
+          {attachments.map((file, index) => (
+            <li key={`${file.name}-${index}`}>
+              <span title={file.name}>{file.name}</span>
+              <button type="button" className="button button-icon" aria-label={`移除 ${file.name}`} onClick={() => setAttachments((current) => current.filter((_, i) => i !== index))}>
+                <X size={14} aria-hidden="true" />
+              </button>
+            </li>
+          ))}
+        </ul>}
+        {attachmentError && <p className="form-error" role="alert">{attachmentError}</p>}
+        <div className="composer-footer">
+          <div className="composer-tools">
+            <button type="button" className="text-button button-icon" disabled={pending || reading || Boolean(question)} aria-label="添加对话附件" title="添加对话附件" onClick={(event) => flow.model ? filePicker.current?.click() : openSettings(event.currentTarget)}><Paperclip size={17} aria-hidden="true" /></button>
+            <ComposerSkills skills={skills} selected={selectedSkill} onSelect={setSkill} updatePi={updatePi}
+              disabled={Object.values(flow.activities).some((activity) => activity.engine === 'pi')} modelEnabled={Boolean(flow.model)} />
+            <button type="button" className="text-button button-icon" disabled={pending} aria-label="导入订单" title="导入订单" onClick={onImport}><FileSpreadsheet size={17} aria-hidden="true" /></button>
+          </div>
+          <div className="composer-submit">
+            <ComposerModels models={models} model={flow.model} onSelect={(id) => { selectModel(id); setAttachmentError(''); }}
+              thinkingLevel={thinkingLevel} selectThinkingLevel={selectThinkingLevel} openSettings={openSettings} />
+            {flow.generating ? <button type="button" className="button button-outline send-question" aria-label="停止生成" onClick={flow.stop}><Square size={13} fill="currentColor" aria-hidden="true" /></button>
+              : <button type="submit" className="button button-primary send-question" aria-label="发送经营问题" disabled={(!input.trim() && !attachments.length) || Boolean(question) || pending || reading}><ArrowUp size={19} aria-hidden="true" /></button>}
+          </div>
+        </div>
+      </div>
+    </form>
+  );
+
+  return (
+    <main id="workspace" className="analysis-workspace" data-sidebar-open={sidebarVisible}>
+      <TaskSidebar flow={flow} hidden={!sidebarVisible} reading={reading} close={closeSidebar} create={() => switchTask()} select={switchTask} manage={setOperation} newTaskButton={newTaskButton} />
+      {compact && sidebarVisible && <button type="button" className="task-sidebar-backdrop" aria-label="关闭任务侧栏" tabIndex={-1} onClick={closeSidebar} />}
+      <section className="analysis-main" aria-labelledby="page-title" inert={compact && sidebarVisible}>
+        <header className="analysis-header">
+          <button type="button" className="text-button task-sidebar-icon task-sidebar-open" aria-label="展开任务侧栏" aria-controls="analysis-tasks" aria-expanded={sidebarVisible}
+            title="展开任务侧栏" hidden={sidebarVisible} ref={sidebarToggle} onClick={openSidebar}><PanelLeft size={18} aria-hidden="true" /><span>任务</span></button>
+          <h1 id="page-title" tabIndex={-1} ref={captureTitle}>分析与建议</h1>
+          {name && <span className="current-task-title" title={name}>{name}</span>}
+        </header>
+        {!task ? (
+          <div className="analysis-idle-scroll">
+            <div className="analysis-start composer-measure">
+              <h2>今天想分析什么？</h2>
+              {composer}
+              <p className="analysis-context"><Store size={15} aria-hidden="true" /><span>{dataset.store.name}</span><span>{formatRange(context.current, true)}</span></p>
+              <div className="starter-questions">{starterQuestions.map((question) => (
+                <button type="button" className="text-button" key={question} onClick={() => flow.send(question)}>{question}<ArrowRight size={14} aria-hidden="true" /></button>
+              ))}</div>
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="messages" ref={messageList} aria-label="对话消息" tabIndex={0} onScroll={(event) => {
+              const list = event.currentTarget;
+              following.current = list.scrollHeight - list.clientHeight - list.scrollTop <= 48;
+            }}>
+              <div className="chat-measure chat-history">
+                <p className="analysis-context"><Store size={15} aria-hidden="true" /><span>{activeContext.storeName}</span><span>{formatRange(activeContext.current, true)}</span></p>
+                <div className="message-list" role="log" aria-label="经营对话记录">
+                  <AnalysisHistory key={task.id} messages={messages} />
+                  {liveAnswer && <AnalysisMessage author="assistant" text={liveAnswer} live />}
+                </div>
+                {question && !pending && <div className="clarification-waiting">
+                  <p role="status">等待补充信息</p>
+                  <button type="button" className="button button-outline" ref={clarifyButton} onClick={() => setDismissedQuestion(null)}>补充信息</button>
+                </div>}
+                {pending && <p className="analysis-loading" role="status">{flow.generating ? '模型正在分析…' : '正在查数…'}</p>}
+                {notice && <p className="form-error analysis-notice" role="status">{notice}</p>}
+                <Evidence key={task.id} flow={flow} context={context} />
+              </div>
+            </div>
+            <div className="analysis-compose-dock"><div className="composer-measure">{composer}</div></div>
+          </>
+        )}
+      </section>
+      {question && <ClarificationDialog key={question.id} question={question} open={!pending && !operation && dismissedQuestion !== question.id}
+        canSubmit={Boolean(analysisDataset && (!task?.clarification || flow.model))} error={notice}
+        onSubmit={(answer) => { following.current = true; flow.send(answer); }}
+        onLater={() => { setDismissedQuestion(question.id); requestAnimationFrame(() => clarifyButton.current?.focus({ preventScroll: true })); }} />}
+      {operation && targetTask && <TaskDialog task={targetTask} action={operation.action} running={Boolean(flow.activities[targetTask.id])} cancel={closeTaskDialog} confirm={confirmTaskOperation} />}
+    </main>
+  );
+}

@@ -1,0 +1,183 @@
+import { datesIn, formatMetric, formatRange, incompleteNotice, isComparable, percentChange, queryBreakdown, queryMetrics, shiftDate, timeSlots, type Context, type Dataset, type DetailRow, type Dimension, type Order, type Scene, type Summary } from './orders';
+
+const store = { id: 'qingchuang-wensan', name: '晴窗咖啡（文三路店）' };
+const range = { start: '2026-10-30', end: '2026-11-26' };
+const usualOrders = [66, 79, 72, 64, 69, 76, 72];
+const salesWeeks = [[64, 77, 70, 62, 67, 74, 70], [67, 76, 70, 63, 66, 75, 68], usualOrders, [67, 78, 73, 65, 70, 74, 71]];
+const quieterOrders = [58, 69, 63, 53, 65, 57, 61];
+const usualTicket = [3440, 3520, 3450, 3310, 3480, 3420, 3490];
+const lowerTicket = [2920, 3000, 2970, 2880, 2990, 2920, 2950];
+const usualAfternoon = [24, 29, 27, 23, 26, 28, 26];
+const quieterAfternoon = [16, 20, 20, 15, 18, 16, 19];
+const demoDatasets = new Map<Scene, Dataset>();
+
+export function demoDataset(scene: Scene): Dataset {
+  const existing = demoDatasets.get(scene);
+  if (existing) return existing;
+  const orders: Order[] = salesWeeks.flatMap((week, weekIndex) => week.flatMap((baseOrders, index) => {
+    const changed = weekIndex === salesWeeks.length - 1;
+    const fewerOrders = changed && scene !== 'ticket';
+    const reducedTicket = changed && scene === 'ticket';
+    const count = fewerOrders ? quieterOrders[index] : baseOrders;
+    const afternoon = fewerOrders ? quieterAfternoon[index] : usualAfternoon[index];
+    const remaining = count - afternoon;
+    const morning = Math.round(remaining * 0.45);
+    const evening = Math.round(remaining * 0.14);
+    const bundles = Math.round(count * (reducedTicket ? 0.17 : 0.36));
+    const date = shiftDate(range.start, weekIndex * 7 + index);
+    return Array.from({ length: count }, (_, row) => {
+      const minute = row < morning ? 570 : row < remaining - evening ? 750
+        : row < count - evening ? (changed && scene === 'missing' ? null : 930) : 1110;
+      return {
+        id: `${date}-${row}`, date, minute, revenueCents: reducedTicket ? lowerTicket[index] : usualTicket[index],
+        channel: (row + index) % 3 === 0 ? '外卖' : '门店',
+        type: (row + index * 7) % count < bundles ? 'bundle' : 'single',
+      };
+    });
+  }));
+  const dataset: Dataset = { id: `demo-${scene}`, store, source: { kind: 'demo', scene }, range, completeDates: datesIn(range), orders };
+  demoDatasets.set(scene, dataset);
+  return dataset;
+}
+
+export type Call = {
+  tool: 'query_metrics' | 'query_breakdown' | 'review_action' | 'read_skill_file' | 'ask_user';
+  label: string;
+  status: 'ok' | 'missing' | 'error';
+  input: Record<string, unknown>;
+  output: unknown;
+};
+export type Insight = {
+  title: string;
+  body: string;
+  series?: { label: string; current: number; previous: number; unit: '单' | '%' };
+};
+export type Report = {
+  context: Context;
+  summary: Summary;
+  dimension: Dimension;
+  detailStatus: Call['status'];
+  insight: Insight;
+  calls: Call[];
+};
+
+export function selectDimension(context: Context, summary: Summary): Dimension {
+  if (context.metric === 'orders') return 'time_slot';
+  if (context.metric === 'ticket') return 'product_mix';
+  const ordersChange = Math.abs(percentChange(summary.current.orders, summary.previous.orders) ?? 0);
+  const ticketChange = Math.abs(percentChange(summary.current.ticket, summary.previous.ticket) ?? 0);
+  return ordersChange >= ticketChange ? 'time_slot' : 'product_mix';
+}
+
+export function describeInsight(summary: Summary, dimension: Dimension, rows: DetailRow[]): Insight {
+  if (!isComparable(summary)) return { title: '周期数据尚不完整', body: `${incompleteNotice(summary)}。图表仍会显示已确认日期的数值。` };
+  const { current, previous } = summary;
+  if (previous.orders === 0 || current.orders === 0) {
+    return { title: previous.orders === 0 ? '对比期没有有效订单' : '本期没有有效订单', body: `本期 ${current.orders} 单，对比期 ${previous.orders} 单。零订单期间的客单价显示为「—」。` };
+  }
+  if (dimension === 'product_mix') {
+    const combos = rows[0];
+    if (combos?.currentShare == null || combos.previousShare == null || current.ticket == null || previous.ticket == null) {
+      return { title: '需要补齐订单类型', body: '补齐订单类型后，可比较组合单和单品单的占比。' };
+    }
+    const drop = previous.ticket - current.ticket;
+    const share = (value: number) => `${Math.round(value * 10) / 10}%`;
+    return {
+      title: Math.abs(drop) < 0.02 ? '客单价基本持平' : `每单${drop > 0 ? '少收' : '多收'} ${formatMetric('ticket', Math.abs(drop))}`,
+      body: `组合订单占比从 ${share(combos.previousShare)} 变为 ${share(combos.currentShare)}。`,
+      series: { label: '组合订单占比', current: Number(combos.currentShare.toFixed(1)), previous: Number(combos.previousShare.toFixed(1)), unit: '%' },
+    };
+  }
+  if (!rows.length) {
+    const fewerOrders = current.orders !== null && previous.orders !== null && current.orders < previous.orders;
+    return dimension === 'channel'
+      ? { title: '需要补齐渠道明细', body: '补齐渠道字段后，可查看变化集中在哪个渠道。' }
+      : { title: '需要补齐支付时分', body: `${fewerOrders ? `订单已从 ${previous.orders} 单降到 ${current.orders} 单。` : '汇总订单量已查到。'}补充支付时间的时分后，可查看变化集中的时段。` };
+  }
+  const declines = rows.filter((row) => row.current !== null && row.previous !== null && row.current < row.previous);
+  const largest = declines.sort((a, b) => (b.previous! - b.current!) - (a.previous! - a.current!))[0];
+  if (!largest) return { title: '未发现分项订单减少', body: `本期 ${current.orders} 单，对比期 ${previous.orders} 单。` };
+  const lost = largest.previous! - largest.current!;
+  const title = largest.label === timeSlots.afternoon ? `下午时段少了 ${lost} 单` : `${largest.label}少了 ${lost} 单`;
+  return { title, body: `${largest.label}的订单从 ${largest.previous} 单降到 ${largest.current} 单。`, series: { label: `${largest.label}订单量`, current: largest.current!, previous: largest.previous!, unit: '单' } };
+}
+
+export function dashboardInsight(dataset: Dataset, context: Context, summary: Summary) {
+  if (dataset.source.kind === 'demo' && dataset.source.scene === 'failure') {
+    return { title: '明细查询会演示超时', body: '本期汇总可以正常查看。进入分析后，可以重试失败的明细查询。' };
+  }
+  const dimension = selectDimension({ ...context, metric: 'revenue' }, summary);
+  return describeInsight(summary, dimension, queryBreakdown(dataset, context, summary, dimension));
+}
+
+export function analyze(dataset: Dataset, context: Context, retry?: Report): Report {
+  const summary = retry?.summary ?? queryMetrics(dataset, context);
+  const dimension = retry?.dimension ?? selectDimension(context, summary);
+  const simulateFailure = dataset.source.kind === 'demo' && dataset.source.scene === 'failure' && !retry;
+  const rows = simulateFailure ? [] : queryBreakdown(dataset, context, summary, dimension);
+  const detailStatus = simulateFailure ? 'error' : !rows.length || !isComparable(summary) ? 'missing' : 'ok';
+  const detail: Call = {
+    tool: 'query_breakdown', label: '明细查询', status: detailStatus, input: { ...context, dimension },
+    output: simulateFailure ? { code: 'DEMO_QUERY_TIMEOUT', message: '查询超时，请重试。' } : { rows, available: rows.length > 0, coverage: summary.coverage },
+  };
+  const calls: Call[] = retry?.calls ?? [{ tool: 'query_metrics', label: '周期指标查询', status: isComparable(summary) ? 'ok' : 'missing', input: context, output: summary }];
+  const insight = simulateFailure ? { title: '周期指标已查到', body: '明细查询超时，可以重试。' } : describeInsight(summary, dimension, rows);
+  return { context, summary, dimension, detailStatus, insight, calls: [...calls, detail] };
+}
+
+export const actionStatuses = { planned: '计划执行', done: '已执行', skipped: '未执行' } as const;
+export type ActionStatus = keyof typeof actionStatuses;
+export type Confirmation = 'stockout' | 'stock-ok';
+
+export function actionFor(report: Report, confirmation?: Confirmation) {
+  if (!isComparable(report.summary)) {
+    return { type: '先核查', title: '补齐可比日期的订单', detail: '核对收银系统的导出日期，补齐待确认的日期后重新比较。', when: '重新导入并确认覆盖后', watch: '营业额和订单量' };
+  }
+  if (report.detailStatus === 'missing') {
+    return { type: '先核查', title: '补齐订单明细字段', detail: '从原系统导出包含完整维度的订单记录，再用相同日期和筛选条件重查。', when: '补齐明细后', watch: '分项订单量' };
+  }
+  if (report.dimension === 'product_mix') {
+    return { type: '先核查', title: '核对组合单的陈列与供给', detail: '检查点心是否按时上架，以及菜单和收银台是否仍有组合推荐。', when: '接下来 3 个可比营业日', watch: '组合订单占比' };
+  }
+  if (report.dimension !== 'time_slot' || !report.insight.series) {
+    return { type: '先核查', title: '核对接单和营业安排', detail: '回看所选周期的营业时间和各渠道接单记录，确认是否出现暂停营业或下架。', when: '下一个可比周期结束后', watch: '分项订单量' };
+  }
+  if (confirmation === 'stockout') {
+    return { type: '小范围试做', title: '在下滑时段前小批量补货', detail: '接下来 3 个可比营业日，少量补齐提前售罄的商品，记录售罄时间和剩余件数。', when: '试做 3 个可比营业日后', watch: '时段订单量、售罄时间与损耗' };
+  }
+  if (confirmation === 'stock-ok') {
+    return { type: '先核查', title: '核对该时段的外卖接单状态', detail: '检查是否有暂停接单、缩短营业时间或临时下架的情况。', when: '核对接单记录后', watch: '时段订单量' };
+  }
+  return { type: '先核查', title: '核对热销单品的售罄时间', detail: '查看订单下滑时段的库存记录，确认热销单品是否经常提前售罄。', when: '记录接下来 3 个可比营业日', watch: '时段订单量和售罄时间' };
+}
+
+export function reviewAction(report: Report): { text: string; call: Call } {
+  const sampleRange = { start: shiftDate(range.end, 1), end: shiftDate(range.end, 3) };
+  const baseline = { start: shiftDate(sampleRange.start, -7), end: shiftDate(sampleRange.end, -7) };
+  const scene = report.context.datasetId.slice('demo-'.length) as Scene;
+  const original = demoDataset(scene);
+  const followUpOrders = [67, 78, 73].flatMap((count, day) => Array.from({ length: count }, (_, row): Order => {
+    const date = shiftDate(sampleRange.start, day);
+    const afternoon = [20, 23, 22][day];
+    return { id: `review-${date}-${row}`, date, minute: row < afternoon ? 930 : 570, revenueCents: 3450,
+      channel: (row + day) % 3 === 0 ? '外卖' : '门店', type: (row + day) % count < [17, 20, 17][day] ? 'bundle' : 'single' };
+  }));
+  const dataset = { ...original, orders: [...original.orders, ...followUpOrders], completeDates: [...original.completeDates, ...datesIn(sampleRange)] };
+  const context = { ...report.context, current: sampleRange, previous: baseline };
+  const summary = queryMetrics(dataset, context);
+  const productMix = report.dimension === 'product_mix';
+  const rows = queryBreakdown(dataset, context, summary, productMix ? 'product_mix' : 'time_slot');
+  const slot = report.context.filters.timeSlot || 'afternoon';
+  const selected = productMix ? rows[0] : rows.find((row) => row.label === timeSlots[slot]);
+  const metric = productMix ? '组合订单占比' : `${slot === 'afternoon' ? '下午' : timeSlots[slot]}订单量`;
+  const unit = productMix ? '%' : ' 单';
+  const current = productMix ? selected?.currentShare ?? null : selected?.current ?? null;
+  const previous = productMix ? selected?.previousShare ?? null : selected?.previous ?? null;
+  const value = (amount: number | null) => amount === null ? '缺失' : `${Number(amount.toFixed(1))}${unit}`;
+  return {
+    text: `模拟回看 ${formatRange(sampleRange, true)}。${metric}为 ${value(current)}，对应基线为 ${value(previous)}。行动效果待继续观察。`,
+    call: { tool: 'review_action', label: '行动后指标查询', status: current === null || previous === null ? 'missing' : 'ok', input: { ...context, watch: metric },
+      output: { metric, current, previous, unit: unit.trim(), sample: '模拟后续数据' } },
+  };
+}
+

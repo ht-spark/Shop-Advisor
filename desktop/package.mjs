@@ -1,0 +1,97 @@
+import { packager } from '@electron/packager';
+import { Resvg } from '@resvg/resvg-js';
+import { build } from 'esbuild';
+import { execFile } from 'node:child_process';
+import { copyFile, cp, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+
+const run = promisify(execFile);
+const root = fileURLToPath(new URL('..', import.meta.url));
+const out = join(root, 'release');
+const productName = '小店参谋';
+const electronVersion = '45.5.0';
+
+async function createIcon(work) {
+  const svg = await readFile(join(root, 'public', 'favicon.svg'));
+  const sizes = { ic07: 128, ic08: 256, ic09: 512, ic10: 1024, ic11: 32, ic12: 64, ic13: 256, ic14: 512 };
+  const images = Object.entries(sizes).map(([type, size]) => {
+    const png = new Resvg(svg, { fitTo: { mode: 'width', value: size } }).render().asPng();
+    return Buffer.concat([iconHeader(type, png.length), png]);
+  });
+  const icon = join(work, 'ShopAdvisor.icns');
+  await writeFile(icon, Buffer.concat([iconHeader('icns', images.reduce((sum, image) => sum + image.length, 0)), ...images]));
+  return icon;
+}
+
+function iconHeader(type, contentLength) {
+  const header = Buffer.alloc(8);
+  header.write(type, 'ascii');
+  header.writeUInt32BE(header.length + contentLength, 4);
+  return header;
+}
+
+if (process.platform !== 'darwin') throw new Error('请在 Mac 上构建 macOS 桌面应用。');
+const work = await mkdtemp(join(tmpdir(), 'shop-advisor-package-'));
+try {
+  const source = join(work, 'app');
+  const desktop = join(source, 'desktop');
+  const { name, version, dependencies } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+  const runtimeDependencies = Object.fromEntries(
+    ['@earendil-works/pi-coding-agent', '@earendil-works/pi-schema', 'yauzl'].map((name) => [name, dependencies[name]]),
+  );
+  await mkdir(desktop, { recursive: true });
+  await Promise.all([
+    writeFile(join(source, 'package.json'), JSON.stringify({
+      name, version, productName, type: 'module', main: 'desktop/main.mjs', dependencies: runtimeDependencies,
+    })),
+    symlink(join(root, 'node_modules'), join(source, 'node_modules'), 'dir'),
+    cp(join(root, 'dist'), join(source, 'dist'), { recursive: true }),
+    copyFile(join(root, 'desktop', 'main.mjs'), join(desktop, 'main.mjs')),
+    build({
+      entryPoints: [join(root, 'piServer.ts')],
+      outfile: join(desktop, 'pi-handler.mjs'),
+      bundle: true,
+      platform: 'node',
+      target: 'node22',
+      format: 'esm',
+      external: Object.keys(runtimeDependencies),
+    }),
+  ]);
+  const [folder] = await packager({
+    dir: source,
+    out,
+    name: productName,
+    executableName: 'ShopAdvisor',
+    appBundleId: 'com.shopadvisor.desktop',
+    platform: 'darwin',
+    arch: process.arch,
+    electronVersion,
+    download: { cacheRoot: join(root, 'node_modules', '.cache', 'shop-advisor-electron') },
+    asar: true,
+    ignore: [/\/node_modules\/\.cache(?:\/|$)/],
+    icon: await createIcon(work),
+    afterExtract: [async ({ buildPath }) => {
+      const resources = join(buildPath, 'Electron.app', 'Contents', 'Resources');
+      await Promise.all([
+        copyFile(join(buildPath, 'LICENSE'), join(resources, 'LICENSE.electron.txt')),
+        copyFile(join(buildPath, 'LICENSES.chromium.html'), join(resources, 'LICENSES.chromium.html')),
+        copyFile(join(root, 'dist', 'THIRD-PARTY-NOTICES.txt'), join(resources, 'THIRD-PARTY-NOTICES.txt')),
+      ]);
+    }],
+    osxSign: {
+      identity: '-', identityValidation: false, preAutoEntitlements: false, preEmbedProvisioningProfile: false, continueOnError: false,
+      optionsForFile: () => ({ hardenedRuntime: false, timestamp: 'none' }),
+    },
+    overwrite: true,
+  });
+  const archiveName = `${productName}-${version}-macOS-${process.arch}.zip`;
+  const archive = join(work, archiveName);
+  await run('ditto', ['-c', '-k', '--keepParent', join(folder, `${productName}.app`), archive]);
+  await rename(archive, join(out, archiveName));
+  console.log(join(out, archiveName));
+} finally {
+  await rm(work, { recursive: true, force: true });
+}
