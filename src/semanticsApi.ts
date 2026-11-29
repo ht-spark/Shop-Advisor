@@ -1,0 +1,38 @@
+import type { Confirmation } from './demo';
+import { getClientId } from './piApi';
+import type { Context, Dataset } from './orders';
+import { normalizationVersion, type DataScope, type DatasetBinding, type EntryInput, type EntrySource, type SemanticEntry, type SemanticSnapshot, type SemanticStore, type SemanticWorkspace } from './semantics';
+
+export class SemanticRequestError extends Error {
+  constructor(message: string, readonly latest?: SemanticEntry | SemanticStore) { super(message); }
+}
+
+async function request<T>(action: string, body: object, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(`${import.meta.env.BASE_URL}api/semantics/${action}`, {
+    method: 'POST', signal,
+    headers: { 'Content-Type': 'application/json', 'X-Shop-Client': getClientId() },
+    body: JSON.stringify(body),
+  });
+  if (!response.headers.get('content-type')?.includes('application/json')) throw new Error('无法连接本机业务语义服务。');
+  const result = await response.json();
+  if (!response.ok) throw new SemanticRequestError(result.message, result.latest);
+  return result.value;
+}
+
+export const scopeFor = (dataset: Dataset): DataScope => dataset.source.kind === 'demo' ? 'demo' : 'business';
+export const getWorkspace = (scope: DataScope, datasetId?: string, storeId?: string) => request<SemanticWorkspace>('workspace', { scope, datasetId, storeId });
+export const saveStore = (input: Pick<SemanticStore, 'name' | 'timeZone' | 'scope'> & Partial<Pick<SemanticStore, 'id' | 'version'>>) => request<SemanticStore>('store', input);
+export const bindDataset = (dataset: Dataset, storeId: string) => request<DatasetBinding>('bind', {
+  datasetId: dataset.id, storeId, scope: scopeFor(dataset),
+  label: dataset.source.kind === 'demo' ? '咖啡店演示数据' : dataset.source.filename,
+  normalizationVersion: dataset.source.kind === 'demo' ? normalizationVersion : dataset.source.normalizationVersion,
+});
+export const saveSemanticEntry = (storeId: string, input: EntryInput, entry?: SemanticEntry, restoreVersion?: number) =>
+  request<SemanticEntry>('entry', { storeId, input, id: entry?.id, version: entry?.version, restoreVersion });
+export const entryHistory = (storeId: string, id: string) => request<SemanticEntry[]>('history', { storeId, id });
+export const resolveSemantics = (taskId: string, dataset: Dataset, context: Context, expression = '', explicit = true, reuse?: string, signal?: AbortSignal) =>
+  request<SemanticSnapshot>('resolve', { taskId, dataset, context, expression, explicit, reuse }, signal);
+export const proposeMemory = (input: EntryInput, source: EntrySource & { contextId: string }) => request<SemanticEntry>('propose', { input, source });
+
+export const matchAction = (taskId: string, contextId: string, confirmation: Confirmation) =>
+  request<SemanticSnapshot>('action', { taskId, contextId, confirmation });

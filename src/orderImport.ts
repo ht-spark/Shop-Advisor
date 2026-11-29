@@ -1,5 +1,6 @@
 import * as XLSX from 'xlsx';
-import { datasetOptions, includesDate, isDate, shiftDate, type DateRange, type Dataset, type Order, type OrderType } from './orders';
+import { normalizationVersion, type SemanticStore } from './semantics';
+import { includesDate, isDate, shiftDate, type DateRange, type Dataset, type Order, type OrderType } from './orders';
 
 export const fields = {
   id: { label: '订单号', required: true, aliases: ['流水号', '订单编号', '交易单号', '单号', '订单id', 'order_id', 'order_no'] },
@@ -152,9 +153,9 @@ const typeNames = new Map<string, OrderType>([
   ...['单品', '单品单', '单品订单', '非组合单', '否', 'single', 'item'].map((key) => [key, 'single'] as const),
 ]);
 const normalizeValue = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[\s_-]/g, '');
-const shanghaiTime = new Intl.DateTimeFormat('en', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const paymentFormatter = (timeZone: string) => new Intl.DateTimeFormat('en', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
-function readPayment(cell: Cell | undefined, date1904: boolean) {
+function readPayment(cell: Cell | undefined, date1904: boolean, formatter: Intl.DateTimeFormat) {
   if (!cell || cell.invalid) return null;
   if (typeof cell.value === 'number') {
     const hasTime = cell.value % 1 !== 0 || /[hs]|am\/pm/i.test(cell.numberFormat ?? '');
@@ -173,7 +174,7 @@ function readPayment(cell: Cell | undefined, date1904: boolean) {
   if (!zone) return { date, minute: Number(hour) * 60 + Number(minute) };
   const time = new Date(`${date}T${hour.padStart(2, '0')}:${minute}:${second ?? '00'}${zone.toUpperCase()}`);
   if (!Number.isFinite(time.getTime())) return null;
-  const parts = Object.fromEntries(shanghaiTime.formatToParts(time).map(({ type, value }) => [type, value]));
+  const parts = Object.fromEntries(formatter.formatToParts(time).map(({ type, value }) => [type, value]));
   return { date: `${parts.year}-${parts.month}-${parts.day}`, minute: Number(parts.hour) * 60 + Number(parts.minute) };
 }
 
@@ -207,7 +208,8 @@ export type Validation = {
   unrecognizedTypes: number;
 };
 
-export function validateOrders(sheet: SourceSheet, mapping: Mapping, date1904: boolean): Validation {
+export function validateOrders(sheet: SourceSheet, mapping: Mapping, date1904: boolean, timeZone = 'Asia/Shanghai'): Validation {
+  const formatter = paymentFormatter(timeZone);
   const issues: ImportIssue[] = [];
   const seen = new Map<string, OrderRow>();
   const allDates: string[] = [];
@@ -225,7 +227,7 @@ export function validateOrders(sheet: SourceSheet, mapping: Mapping, date1904: b
     }
     const id = readId(field('id'));
     const paymentCell = field('payment');
-    const payment = readPayment(paymentCell, date1904);
+    const payment = readPayment(paymentCell, date1904, formatter);
     const statusCell = field('status');
     const status = statusCell && !statusCell.invalid ? statusNames.get(normalizeValue(String(statusCell.value))) : undefined;
     const paid = readAmount(field('paid'));
@@ -277,17 +279,15 @@ export function sameVersion(dataset: Dataset, file: ImportFile, sheet: string) {
   return dataset.source.kind === 'import' && dataset.source.hash === file.hash && dataset.source.sheet === sheet;
 }
 
-export function makeDataset(file: ImportFile, sheet: string, store: string, range: DateRange, completeDates: string[], validation: Validation): Dataset {
-  const id = `orders-${file.hash}-${encodeURIComponent(sheet)}`;
+export async function makeDataset(file: ImportFile, sheet: string, store: Pick<SemanticStore, 'id' | 'name' | 'timeZone'>, range: DateRange, completeDates: string[], validation: Validation, mapping: Mapping): Promise<Dataset> {
+  const identity = JSON.stringify([normalizationVersion, store.id, store.timeZone, file.hash, sheet, fieldKeys.map((key) => mapping[key] ?? null), range, completeDates]);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
+  const id = `orders-${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
   return {
-    id, store: { id: `store-${store.trim()}`, name: store.trim() },
-    source: { kind: 'import', filename: file.name, hash: file.hash, sheet, importedAt: new Date().toISOString() },
+    id, store: { id: store.id, name: store.name },
+    source: { kind: 'import', filename: file.name, hash: file.hash, sheet, importedAt: new Date().toISOString(), normalizationVersion, timeZone: store.timeZone },
     range, completeDates, orders: validation.orders.filter((order) => includesDate(range, order.date)),
   };
-}
-
-export function importDimensions(dataset: Dataset) {
-  return datasetOptions(dataset).dimensions.filter((dimension) => dimension !== 'day');
 }
 
 function download(name: string, content: Blob) {

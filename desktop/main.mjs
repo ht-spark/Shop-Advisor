@@ -23,7 +23,7 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 const token = randomBytes(32).toString('hex');
-const handlePi = createPiHandler(token);
+const handlePi = createPiHandler(token, undefined, app.getPath('userData'));
 const piServer = createServer((request, response) => {
   void handlePi(request, response, () => {
     response.writeHead(404, { 'Content-Type': 'application/json' });
@@ -34,7 +34,7 @@ const piServer = createServer((request, response) => {
 async function serve(request) {
   if (!request.url.startsWith(home)) return new Response(null, { status: 404 });
   const { pathname, search } = new URL(request.url);
-  if (pathname.startsWith('/api/pi/')) {
+  if (pathname.startsWith('/api/pi/') || pathname.startsWith('/api/semantics/')) {
     if (request.method !== 'POST') return new Response(null, { status: 405 });
     try {
       return await fetch(`http://127.0.0.1:${piServer.address().port}${pathname}${search}`, {
@@ -49,7 +49,7 @@ async function serve(request) {
         signal: request.signal,
       });
     } catch {
-      return Response.json({ message: '无法连接本机 Pi 服务，请重新打开小店参谋。' }, { status: 503 });
+      return Response.json({ message: '无法连接本机服务，请重新打开小店参谋。' }, { status: 503 });
     }
   }
 
@@ -96,7 +96,7 @@ function startupError(error) {
 }
 
 function setMenu() {
-  const scenes = { orders: '订单量下滑', ticket: '客单价下滑', failure: '查询失败与重试' };
+  const scenes = { orders: '订单量下滑', ticket: '客单价下滑', channel: '门店渠道下滑', missing: '明细数据不足', failure: '查询失败与重试' };
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { role: 'appMenu' },
     { role: 'editMenu' },

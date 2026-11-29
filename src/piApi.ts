@@ -17,7 +17,7 @@ export type PiEvent = { type: 'text'; delta: string } | { type: 'call'; call: Ca
 
 const clientKey = 'shop-advisor.pi-client';
 let clientId: string;
-function getClientId() {
+export function getClientId() {
   if (!clientId) {
     clientId = sessionStorage.getItem(clientKey) || crypto.randomUUID();
     sessionStorage.setItem(clientKey, clientId);
@@ -41,7 +41,7 @@ export async function piStatus(action = 'status', body: object = {}): Promise<Pi
   return (await request(action, body)).json();
 }
 
-export async function streamPi(body: { id: string; modelId: string; thinkingLevel?: ThinkingLevel; history: PiHistory; prompt: string; dataset: Dataset; context: Context; attachments: PiAttachment[]; skill?: string; retry?: Report; resume?: PiClarification }, onEvent: (event: PiEvent) => void, signal: AbortSignal) {
+export async function streamPi(body: { id: string; taskId: string; explicit?: boolean; modelId: string; thinkingLevel?: ThinkingLevel; history: PiHistory; prompt: string; dataset: Dataset; context: Context; attachments: PiAttachment[]; skill?: string; retry?: Report; resume?: PiClarification }, onEvent: (event: PiEvent) => void, signal: AbortSignal) {
   const response = await request('chat', body, signal);
   const reader = response.body?.pipeThrough(new TextDecoderStream()).getReader();
   if (!reader) throw new Error('Pi 没有返回对话内容。');

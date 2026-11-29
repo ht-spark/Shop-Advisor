@@ -4,7 +4,7 @@ import { useAnchoredPopover } from './useAnchoredPopover';
 
 export type PickerOption<Value extends string> = { value: Value; label: string; description?: string; disabled?: boolean };
 
-export function OptionPicker<Value extends string>({ label, value, options, onChange, variant = 'field', summary, icon, footer }: {
+export function OptionPicker<Value extends string>({ label, value, options, onChange, variant = 'field', summary, icon, footer, showLabel = true, disabled, error }: {
   label: string;
   value: Value;
   options: readonly PickerOption<Value>[];
@@ -13,6 +13,9 @@ export function OptionPicker<Value extends string>({ label, value, options, onCh
   summary?: string;
   icon?: ReactNode;
   footer?: { label: string; icon: ReactNode; onClick: (anchor: HTMLButtonElement) => void };
+  showLabel?: boolean;
+  disabled?: boolean;
+  error?: string;
 }) {
   const id = useId();
   const field = variant === 'field';
@@ -55,9 +58,10 @@ export function OptionPicker<Value extends string>({ label, value, options, onCh
 
   return (
     <div className={field ? 'field option-picker' : 'option-picker option-picker-' + variant}>
-      {field && <span id={id + '-label'}>{label}</span>}
+      {field && <span id={id + '-label'} className={showLabel ? undefined : 'visually-hidden'}>{label}</span>}
       <button ref={trigger} type="button" className={'button picker-trigger ' + (field ? 'picker-field' : variant === 'model' ? 'pi-model-label' : 'composer-thinking-label')}
-        popoverTarget={id} aria-haspopup="listbox" aria-expanded={open} aria-controls={id + '-options'}
+        popoverTarget={id} disabled={disabled} aria-haspopup="listbox" aria-expanded={open} aria-controls={id + '-options'}
+        aria-invalid={error ? true : undefined} aria-describedby={error ? id + '-error' : undefined}
         aria-labelledby={field ? id + '-label ' + id + '-value' : undefined} aria-label={field ? undefined : label + '，当前' + displayed}
         title={field ? displayed : label + '（' + displayed + '）'}
         onKeyDown={(event) => {
@@ -102,6 +106,7 @@ export function OptionPicker<Value extends string>({ label, value, options, onCh
           }}>{footer.icon}{footer.label}</button>
         </div>}
       </div>
+      {error && <small id={id + '-error'} className="picker-error" role="alert">{error}</small>}
     </div>
   );
 }

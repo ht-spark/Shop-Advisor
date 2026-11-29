@@ -3,6 +3,8 @@ import { type AnalysisTask, type Diagnosis, type Draft, type Message, readTasks,
 import { analyze, demoDataset, reviewAction, type ActionStatus, type Call, type Confirmation, type Report } from './demo';
 import { dateCount, dayOptions, dimensions, formatRange, isDate, makeContext, metricKeys, metrics, sceneKeys, type Context, type Dataset, type Filters, type Metric, type Period } from './orders';
 import { streamPi, type Clarification, type PiClarification, type SavedModel, type PiAttachment } from './piApi';
+import { matchingMetricDefinitions, matchingMetrics, type SemanticEntry } from './semantics';
+import { matchAction, resolveSemantics } from './semanticsApi';
 import type { ThinkingLevel } from './modelOptions';
 
 type Activity = { engine: 'rules' | 'pi'; answer?: string; calls?: Call[]; notice?: string };
@@ -10,13 +12,6 @@ type Job = { engine: Activity['engine']; cancel: () => void };
 
 const emptyMessages: Message[] = [];
 const emptyCalls: Call[] = [];
-const metricTerms = { ticket: /客单价|每单|均价/, revenue: /营业额|销售额|营收|收入|流水/, orders: /订单|单量|单子/ };
-
-function readMetric(text: string): Metric | undefined {
-  const found = metricKeys.filter((key) => metricTerms[key].test(text));
-  return found.length === 1 ? found[0] : undefined;
-}
-
 function readPeriod(text: string, current: Context['current']): Period | undefined {
   const input = text.normalize('NFKC').replace(/\s/g, '');
   if (/用(任务|看板)日期/.test(input)) return current;
@@ -39,6 +34,8 @@ function clarification(draft: Draft, firstMessage: boolean) {
 function ruleQuestion(task: AnalysisTask, dataset: Dataset): Clarification | undefined {
   const draft = task.draft;
   if (!draft) return;
+  if (draft.issue) return { id: `${task.id}-${task.messages.length}`, question: draft.issue.message,
+    options: draft.issue.options.map((label) => ({ label, value: label })) };
   const metric = draft.metric;
   const options = metric ? [...dayOptions.map((days) => ({
     label: `近 ${days} 天（${formatRange(makeContext(dataset, days, metric).current, true)}）`, value: `近 ${days} 天`,
@@ -55,7 +52,7 @@ function startTask(prompt: string, context: Context): AnalysisTask {
   return { id: crypto.randomUUID(), prompt, context, messages: [] };
 }
 
-export function useAnalysis(dataset: Dataset, period: Period, filters: Filters, imports: Dataset[], model: SavedModel | null, thinkingLevel?: ThinkingLevel) {
+export function useAnalysis(dataset: Dataset, period: Period, filters: Filters, imports: Dataset[], model: SavedModel | null, thinkingLevel?: ThinkingLevel, rules?: Context['rules'], entries: SemanticEntry[] = []) {
   const [tasks, setTasks] = useState(readTasks);
   const [selectedId, setSelectedId] = useState(readSelection);
   const [activities, setActivities] = useState<Record<string, Activity>>({});
@@ -119,21 +116,32 @@ export function useAnalysis(dataset: Dataset, period: Period, filters: Filters, 
     });
   }
 
-  function runRules(id: string, selected: Dataset, context: Context, retry?: Report) {
-    const timer = window.setTimeout(() => {
-      try {
-        const report = analyze(selected, context, retry);
-        updateTask(id, (item) => ({ ...item, diagnosis: { report }, calls: undefined, notice: undefined,
-          messages: [...item.messages, { author: 'assistant', text: resultMessage(report) }] }));
-      } catch {
-        updateTask(id, (item) => ({ ...item, notice: '暂时无法查询经营数据，请重试。' }));
-      } finally { finishJob(id); }
-    }, 380);
-    jobs.current.set(id, { engine: 'rules', cancel: () => window.clearTimeout(timer) });
+  async function runRules(id: string, selected: Dataset, context: Context, retry?: Report, expression = '') {
+    if (jobs.current.has(id)) return;
+    const controller = new AbortController();
+    const job: Job = { engine: 'rules', cancel: () => controller.abort() };
+    jobs.current.set(id, job);
     setActivities((current) => ({ ...current, [id]: { engine: 'rules' } }));
+    try {
+      const snapshot = retry?.semantics ?? await resolveSemantics(id, selected, context, expression, true, retry?.context.semanticContextId, controller.signal);
+      if (jobs.current.get(id) !== job) return;
+      const issue = snapshot.issues[0];
+      if (issue) {
+        updateTask(id, (item) => ({ ...item, draft: { prompt: expression, metric: context.metric, period: context.current, issue },
+          messages: [...item.messages, { author: 'assistant', text: issue.message }] }));
+        return;
+      }
+      const report = analyze(selected, snapshot.context, retry, snapshot);
+      updateTask(id, (item) => ({ ...item, context: report.context, diagnosis: { report }, calls: undefined, notice: undefined,
+        messages: [...item.messages, { author: 'assistant', text: resultMessage(report) }] }));
+    } catch (error) {
+      if (jobs.current.get(id) === job) updateTask(id, (item) => ({ ...item, notice: error instanceof Error ? error.message : '暂时无法查询经营数据，请重试。' }));
+    } finally {
+      if (jobs.current.get(id) === job) finishJob(id);
+    }
   }
 
-  async function runPi(target: AnalysisTask, message: string, selected: Dataset, context: Context, attachments: PiAttachment[] = [], skill?: string, retry?: Report) {
+  async function runPi(target: AnalysisTask, message: string, selected: Dataset, context: Context, attachments: PiAttachment[] = [], skill?: string, retry?: Report, explicit = false) {
     const id = target.id;
     if (!model || jobs.current.has(id)) return;
     const session = target.piSession?.datasetId === selected.id ? target.piSession : { id: crypto.randomUUID(), datasetId: selected.id };
@@ -153,7 +161,7 @@ export function useAnalysis(dataset: Dataset, period: Period, filters: Filters, 
     let completed = false;
     let frame: number | undefined;
     try {
-      await streamPi({ id: session.id, modelId: model.id, thinkingLevel, history: target.messages.slice(-24).map(({ author, text }) => ({ author, text: text.slice(-4000) })),
+      await streamPi({ id: session.id, taskId: id, explicit, modelId: model.id, thinkingLevel, history: target.messages.slice(-24).map(({ author, text }) => ({ author, text: text.slice(-4000) })),
         prompt: message, dataset: selected, context, attachments, skill: resume?.skill ?? skill, retry, resume }, (event) => {
         if (controller.signal.aborted || jobs.current.get(id) !== job) return;
         if (event.type === 'text') answer += event.delta;
@@ -181,7 +189,7 @@ export function useAnalysis(dataset: Dataset, period: Period, filters: Filters, 
           const messages = [...item.messages];
           if (resume) messages.push(userMessage);
           if (response) messages.push({ author: 'assistant', text: response });
-          return { ...item, diagnosis: diagnosis ?? item.diagnosis, notice, clarification: waiting,
+          return { ...item, context: report?.context ?? item.context, diagnosis: diagnosis ?? item.diagnosis, notice, clarification: waiting,
             calls: waiting?.calls ?? (!report && calls.length ? calls : undefined), messages };
         });
         finishJob(id);
@@ -190,10 +198,10 @@ export function useAnalysis(dataset: Dataset, period: Period, filters: Filters, 
   }
 
   function begin(metric: Metric, prompt = `帮我看看${metrics[metric]}为什么变化。`) {
-    const context = makeContext(dataset, period, metric, filters);
+    const context = { ...makeContext(dataset, period, metric, filters), rules };
     const next = startTask(prompt, context);
     if (model) {
-      void runPi(next, `${prompt}\n请分析${formatRange(context.current)}的${metrics[metric]}。`, dataset, context);
+      void runPi(next, `${prompt}\n请分析${formatRange(context.current)}的${metrics[metric]}。`, dataset, context, [], undefined, undefined, true);
     } else {
       append(next, [{ author: 'user', text: prompt }]);
       runRules(next.id, dataset, context);
@@ -204,7 +212,11 @@ export function useAnalysis(dataset: Dataset, period: Period, filters: Filters, 
     const message: Message = { author: 'user', text: userText };
     if (next.metric && next.period) {
       append(target, [message], { draft: undefined, notice: undefined });
-      runRules(target.id, selected, makeContext(selected, next.period, next.metric, target.context.filters));
+      const context = makeContext(selected, next.period, next.metric, target.context.filters);
+      const issue = target.draft?.issue;
+      const expression = issue?.field === 'channel' ? userText : issue ? `${next.prompt} ${userText}` : next.prompt;
+      if (issue?.field === 'channel') context.filters = { ...context.filters, channel: userText };
+      void runRules(target.id, selected, context, undefined, expression);
     } else {
       append(target, [message, { author: 'assistant', text: clarification(next, !target.draft) }], { draft: next, notice: undefined });
     }
@@ -221,8 +233,20 @@ export function useAnalysis(dataset: Dataset, period: Period, filters: Filters, 
     const target = task ?? startTask(prompt, context);
     if (target.clarification && !model) { updateTask(target.id, (item) => ({ ...item, notice: '请选择一个模型后继续补充信息。' })); return; }
     if (model && !target.draft) { void runPi(target, prompt, analysisDataset, context, attachments, skill); return; }
+    const customMetrics = !target.draft && analysisDataset.id === dataset.id ? matchingMetricDefinitions(prompt, entries) : [];
+    if (customMetrics.length) {
+      const definitions = customMetrics.map((entry) => `**${entry.title}**　${entry.description}\n\n单位 ${entry.unit}，所需数据 ${entry.dataFields}。`).join('\n\n');
+      append(target, [{ author: 'user', text: prompt }, { author: 'assistant', text: `${definitions}\n\n当前可查询营业额、订单量和客单价。自定义口径可供参考。` }], { notice: undefined });
+      return;
+    }
+    if (!target.draft && target.diagnosis?.report.semantics?.id
+      && /套餐|活动|推广|接单/.test(prompt) && /暂停|停止|减少|恢复|停单/.test(prompt)) {
+      append(target, [{ author: 'user', text: prompt }, { author: 'assistant',
+        text: '可以把这次变化记下来。请核实具体事项、起止日期、发生时段和受影响的渠道。' }], { memoryNote: prompt });
+      return;
+    }
     const draft = target.draft;
-    const next = { prompt: draft?.prompt ?? prompt, metric: draft?.metric ?? readMetric(prompt), period: draft?.period ?? readPeriod(prompt, context.current) };
+    const next = { prompt: draft?.prompt ?? prompt, metric: draft?.metric ?? (matchingMetrics(prompt, entries).length === 1 ? matchingMetrics(prompt, entries)[0] : undefined), period: draft?.period ?? readPeriod(prompt, context.current) };
     continueRules(target, next, prompt, analysisDataset);
   }
 
@@ -243,10 +267,10 @@ export function useAnalysis(dataset: Dataset, period: Period, filters: Filters, 
   function recheck() {
     if (!task || question || !active || jobs.current.has(task.id)) return;
     const metric = active.report.context.metric;
-    const context = makeContext(dataset, period, metric, filters);
+    const context = { ...makeContext(dataset, period, metric, filters), rules };
     const message = `用当前看板条件重新分析${metrics[metric]}。`;
     if (model) {
-      void runPi({ ...task, context }, message, dataset, context);
+      void runPi({ ...task, context }, message, dataset, context, [], undefined, undefined, true);
     } else {
       append(task, [{ author: 'user', text: message }], { context, draft: undefined, notice: undefined, calls: undefined });
       runRules(task.id, dataset, context);
@@ -276,10 +300,18 @@ export function useAnalysis(dataset: Dataset, period: Period, filters: Filters, 
     task, tasks, activities, active, begin, send, retry, recheck, model, analysisDataset, storageError, renameTask, deleteTask,
     messages: task?.messages ?? emptyMessages, liveAnswer: activity?.answer, question, pending: Boolean(activity), generating: activity?.engine === 'pi',
     liveCalls: activity?.calls ?? task?.calls ?? emptyCalls, notice: activity?.notice ?? task?.notice,
+    clearMemoryNote: (id: string) => updateTask(id, (item) => ({ ...item, memoryNote: undefined })),
     newTask: () => setSelectedId(null), openTask: setSelectedId,
     stop: () => { if (task && activity?.engine === 'pi') jobs.current.get(task.id)?.cancel(); },
     confirm: (confirmation: Confirmation) => {
-      if (active?.confirmation !== confirmation) updateDiagnosis((current) => ({ ...current, confirmation, status: undefined, review: undefined }));
+      if (!task || !active || active.confirmation === confirmation) return;
+      const report = active.report;
+      updateDiagnosis((current) => ({ ...current, confirmation, status: undefined, review: undefined }));
+      if (!report.semantics?.id) return;
+      void matchAction(task.id, report.semantics.id, confirmation).then((semantics) => {
+        updateTask(task.id, (current) => current.diagnosis?.confirmation === confirmation && current.diagnosis.report.semantics?.id === semantics.id
+          ? { ...current, diagnosis: { ...current.diagnosis, report: { ...current.diagnosis.report, semantics } } } : current);
+      }).catch(() => {});
     },
     setStatus: (status: ActionStatus) => updateDiagnosis((current) => ({ ...current, status, review: status === 'done' ? current.review : undefined })),
     runReview: () => {

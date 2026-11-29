@@ -1,9 +1,10 @@
 import { analyze, demoDataset, type ActionStatus, type Call, type Confirmation, type Report, type reviewAction } from './demo';
 import { dimensions, makeContext, metricKeys, sceneKeys, type Context, type Metric, type Period } from './orders';
+import type { SemanticSnapshot } from './semantics';
 import type { PiClarification } from './piApi';
 
 export type Message = { author: 'user' | 'assistant'; text: string };
-export type Draft = { prompt: string; metric?: Metric; period?: Period };
+export type Draft = { prompt: string; metric?: Metric; period?: Period; issue?: SemanticSnapshot['issues'][number] };
 export type Diagnosis = {
   report: Report;
   engine?: 'pi';
@@ -19,6 +20,7 @@ export type AnalysisTask = {
   context: Context;
   updatedAt?: string;
   draft?: Draft;
+  memoryNote?: string;
   clarification?: PiClarification;
   diagnosis?: Diagnosis;
   piSession?: { id: string; datasetId: string };

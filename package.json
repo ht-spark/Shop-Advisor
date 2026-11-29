@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "desktop:build": "npm run build && node desktop/package.mjs"
+    "desktop:build": "npm run build && node desktop/package.mjs",
+    "test:semantics": "node tests/run-semantics.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.6.1",

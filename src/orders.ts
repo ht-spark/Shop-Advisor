@@ -1,5 +1,12 @@
 export const metrics = { revenue: '营业额', orders: '订单量', ticket: '客单价' } as const;
 export type Metric = keyof typeof metrics;
+export const metricVersion = 'coffee-metrics-v1';
+export const metricDefinitions = {
+  revenue: { label: metrics.revenue, definition: '汇总有效订单的实付金额减退款。取消、未支付及全额退款订单不计入。按所选渠道汇总。', unit: '元', fields: '支付日期、有效订单、退款后金额', version: metricVersion },
+  orders: { label: metrics.orders, definition: '每笔有效订单计 1 单。部分退款订单仍计 1 单。按所选渠道汇总。', unit: '单', fields: '支付日期、订单编号、订单状态和退款', version: metricVersion },
+  ticket: { label: metrics.ticket, definition: '同一范围内的营业额除以有效订单量，保留两位小数。零订单时显示「—」。', unit: '元/单', fields: '同范围营业额与订单量', version: metricVersion },
+  units: { label: '商品销量', definition: '汇总有效订单的商品数量，需要商品级明细及退款数量。', unit: '件', fields: '订单商品、数量、商品级退款明细', version: metricVersion },
+} as const;
 export const metricKeys: Metric[] = ['revenue', 'orders', 'ticket'];
 export type Days = 7 | 14;
 export const dayOptions: Days[] = [7, 14];
@@ -26,12 +33,13 @@ export type Order = {
 export const scenes = {
   orders: { label: '订单量下滑', description: '营业额下降，客单价基本持平' },
   ticket: { label: '客单价下滑', description: '营业额下降，订单量基本持平' },
+  channel: { label: '门店渠道下滑', description: '复验渠道纠偏经验，外卖持平、门店订单减少' },
   missing: { label: '明细数据不足', description: '部分订单缺少支付时分' },
   failure: { label: '明细查询失败', description: '首次明细查询失败，可重试' },
 } as const;
 export type Scene = keyof typeof scenes;
-export const sceneKeys: Scene[] = ['orders', 'ticket', 'missing', 'failure'];
-type Source = { kind: 'demo'; scene: Scene } | { kind: 'import'; filename: string; hash: string; sheet: string; importedAt: string };
+export const sceneKeys: Scene[] = ['orders', 'ticket', 'channel', 'missing', 'failure'];
+type Source = { kind: 'demo'; scene: Scene } | { kind: 'import'; filename: string; hash: string; sheet: string; importedAt: string; normalizationVersion?: string; timeZone?: string };
 export type Dataset = {
   id: string;
   store: { id: string; name: string };
@@ -41,7 +49,9 @@ export type Dataset = {
   orders: Order[];
 };
 
-export type Filters = { channel: string; timeSlot: TimeSlot | '' };
+export type MinuteRange = { start: number; end: number };
+export type SemanticRules = { channels: { raw: string; canonical: string }[]; slots: Partial<Record<TimeSlot, MinuteRange & { label: string }>> };
+export type Filters = { channel: string; timeSlot: TimeSlot | ''; timeRange?: MinuteRange };
 export const allFilters: Filters = { channel: '', timeSlot: '' };
 export type Context = {
   datasetId: string;
@@ -53,11 +63,15 @@ export type Context = {
   current: DateRange;
   previous: DateRange;
   filters: Filters;
+  rules?: SemanticRules;
+  semanticContextId?: string;
+  metricVersion?: string;
 };
 type Totals = Record<Metric, number | null>;
 type Day = Totals & { date: string; complete: boolean };
 type Coverage = { covered: number; total: number };
-export type Summary = { current: Totals; previous: Totals; daily: { current: Day[]; previous: Day[] }; coverage: { current: Coverage; previous: Coverage } };
+type MissingField = 'channel' | 'payment_time';
+export type Summary = { missingFields?: { current: MissingField[]; previous: MissingField[] }; current: Totals; previous: Totals; daily: { current: Day[]; previous: Day[] }; coverage: { current: Coverage; previous: Coverage } };
 export type DetailRow = {
   label: string;
   current: number | null;
@@ -99,7 +113,7 @@ export function sourceLabel(dataset: Dataset) {
 }
 
 export function makeContext(dataset: Dataset, period: Period, metric: Metric, filters: Filters = allFilters): Context {
-  const end = lastCompleteDate(dataset);
+  const end = lastCompleteDate(dataset) ?? dataset.range.end;
   const current = typeof period === 'number' ? { start: shiftDate(end, 1 - period), end } : period;
   return {
     datasetId: dataset.id, sourceLabel: sourceLabel(dataset), sourceKind: dataset.source.kind,
@@ -108,20 +122,44 @@ export function makeContext(dataset: Dataset, period: Period, metric: Metric, fi
   };
 }
 
-export function orderSlot(minute: number): TimeSlot {
-  if (minute >= 480 && minute < 660) return 'morning';
-  if (minute >= 660 && minute < 840) return 'midday';
-  if (minute >= 840 && minute < 1020) return 'afternoon';
-  if (minute >= 1020 && minute < 1200) return 'evening';
+export const slotBounds = {
+  morning: { start: 480, end: 660 }, midday: { start: 660, end: 840 },
+  afternoon: { start: 840, end: 1020 }, evening: { start: 1020, end: 1200 },
+} as const;
+export function orderSlot(minute: number, rules?: SemanticRules): TimeSlot {
+  const keys = Object.keys(slotBounds) as (keyof typeof slotBounds)[];
+  for (const key of keys) {
+    const range = rules?.slots[key];
+    if (range && minute >= range.start && minute < range.end) return key;
+  }
+  for (const key of keys) {
+    const range = rules?.slots[key] ?? slotBounds[key];
+    if (minute >= range.start && minute < range.end) return key;
+  }
   return 'other';
 }
 
-export function datasetOptions(dataset: Dataset) {
+export function formatMinuteRange(range: MinuteRange) {
+  const time = (minute: number) => `${String(Math.floor(minute / 60)).padStart(2, '0')}:${String(minute % 60).padStart(2, '0')}`;
+  return `${time(range.start)} 至 ${time(range.end)}`;
+}
+
+export function slotLabel(slot: TimeSlot, rules?: SemanticRules) {
+  const range = rules?.slots[slot];
+  if (!range) return timeSlots[slot];
+  return `${range.label} ${formatMinuteRange(range)}`;
+}
+
+export function canonicalChannel(channel: string | null, rules?: SemanticRules) {
+  return channel === null ? null : rules?.channels.find(({ raw }) => raw === channel.normalize('NFKC').toLowerCase().replace(/\s/g, ''))?.canonical ?? channel;
+}
+
+export function datasetOptions(dataset: Dataset, context?: Context) {
   const dates = new Set(dataset.completeDates);
-  const orders = dataset.orders.filter(({ date }) => dates.has(date));
-  const channelComplete = orders.length > 0 && orders.every(({ channel }) => channel !== null);
-  const timeComplete = orders.length > 0 && orders.every(({ minute }) => minute !== null);
-  const typeComplete = orders.length > 0 && orders.every(({ type }) => type !== null);
+  const orders = dataset.orders.filter(({ date }) => dates.has(date) && (!context || includesDate(context.current, date) || includesDate(context.previous, date)));
+  const channelComplete = orders.every(({ channel }) => channel !== null);
+  const timeComplete = orders.every(({ minute }) => minute !== null);
+  const typeComplete = orders.every(({ type }) => type !== null);
   const available: Dimension[] = [];
   if (timeComplete) available.push('time_slot');
   if (channelComplete) available.push('channel');
@@ -129,17 +167,17 @@ export function datasetOptions(dataset: Dataset) {
   available.push('day');
   return {
     dimensions: available,
-    channels: channelComplete ? [...new Set(orders.map(({ channel }) => channel!))].sort((a, b) => a.localeCompare(b, 'zh-CN')) : [],
-    slots: timeComplete ? Object.keys(timeSlots).filter((slot): slot is TimeSlot => slot !== 'other' || orders.some(({ minute }) => orderSlot(minute!) === 'other')) : [],
+    channels: channelComplete ? [...new Set(orders.map(({ channel }) => canonicalChannel(channel, context?.rules)!))].sort((a, b) => a.localeCompare(b, 'zh-CN')) : [],
+    slots: timeComplete ? Object.keys(timeSlots).filter((slot): slot is TimeSlot => slot !== 'other' || orders.some(({ minute }) => orderSlot(minute!, context?.rules) === 'other')) : [],
   };
 }
 
-function filteredOrders(dataset: Dataset, context: Context) {
-  const covered = new Set(dataset.completeDates);
-  const { channel, timeSlot } = context.filters;
-  return dataset.orders.filter((order) => covered.has(order.date)
-    && (!channel || order.channel === channel)
-    && (!timeSlot || (order.minute !== null && orderSlot(order.minute) === timeSlot)));
+function matchesFilter(order: Order, { filters, rules }: Context) {
+  const { channel, timeSlot, timeRange } = filters;
+  if (channel && canonicalChannel(order.channel, rules) !== channel) return false;
+  if (!timeSlot && !timeRange) return true;
+  if (order.minute === null) return false;
+  return timeRange ? order.minute >= timeRange.start && order.minute < timeRange.end : orderSlot(order.minute, rules) === timeSlot;
 }
 
 function groupBy<T>(rows: Order[], key: (row: Order) => T) {
@@ -161,18 +199,30 @@ function summarize(rows: Order[], completeDays: number): Totals {
 
 export function queryMetrics(dataset: Dataset, context: Context): Summary {
   const dates = new Set(dataset.completeDates);
-  const orders = filteredOrders(dataset, context);
-  const byDate = groupBy(orders, (order) => order.date);
+  const byDate = groupBy(dataset.orders.filter((order) => dates.has(order.date)), (order) => order.date);
 
   function forRange(range: DateRange) {
-    const daily = datesIn(range).map((date) => ({ date, complete: dates.has(date), ...summarize(byDate.get(date) ?? [], Number(dates.has(date))) }));
+    const orders: Order[] = [];
+    const missingFields = new Set<MissingField>();
+    const daily = datesIn(range).map((date) => {
+      const rows = byDate.get(date) ?? [];
+      const channelMissing = Boolean(context.filters.channel) && rows.some((order) => order.channel === null);
+      const timeMissing = Boolean(context.filters.timeSlot || context.filters.timeRange) && rows.some((order) =>
+        order.minute === null && (!context.filters.channel || canonicalChannel(order.channel, context.rules) === context.filters.channel));
+      if (channelMissing) missingFields.add('channel');
+      if (timeMissing) missingFields.add('payment_time');
+      const complete = dates.has(date) && !channelMissing && !timeMissing;
+      const matches = complete ? rows.filter((order) => matchesFilter(order, context)) : [];
+      orders.push(...matches);
+      return { date, complete, ...summarize(matches, Number(complete)) };
+    });
     const covered = daily.filter((day) => day.complete).length;
-    return { daily, coverage: { covered, total: daily.length }, totals: summarize(orders.filter(({ date }) => includesDate(range, date)), covered) };
+    return { daily, coverage: { covered, total: daily.length }, totals: summarize(orders, covered), missingFields: [...missingFields] };
   }
 
   const current = forRange(context.current);
   const previous = forRange(context.previous);
-  return { current: current.totals, previous: previous.totals, daily: { current: current.daily, previous: previous.daily }, coverage: { current: current.coverage, previous: previous.coverage } };
+  return { missingFields: { current: current.missingFields, previous: previous.missingFields }, current: current.totals, previous: previous.totals, daily: { current: current.daily, previous: previous.daily }, coverage: { current: current.coverage, previous: previous.coverage } };
 }
 
 export function queryBreakdown(dataset: Dataset, context: Context, summary: Summary, dimension: Dimension, measure: Metric = 'orders'): DetailRow[] {
@@ -182,20 +232,21 @@ export function queryBreakdown(dataset: Dataset, context: Context, summary: Summ
       return { label: `${formatDate(day.date, true)} / ${formatDate(previous.date, true)}`, current: day[measure], previous: previous[measure] };
     });
   }
-  const options = datasetOptions(dataset);
+  const options = datasetOptions(dataset, context);
   if (!options.dimensions.includes(dimension)) return [];
 
-  const filtered = filteredOrders(dataset, context);
+  const covered = new Set([...summary.daily.current, ...summary.daily.previous].filter((day) => day.complete).map((day) => day.date));
+  const filtered = dataset.orders.filter((order) => covered.has(order.date) && matchesFilter(order, context));
   const byCategory = (range: DateRange) => groupBy(filtered.filter(({ date }) => includesDate(range, date)), (order) => {
     if (dimension === 'product_mix') return order.type;
-    if (dimension === 'channel') return order.channel;
-    return orderSlot(order.minute!);
+    if (dimension === 'channel') return canonicalChannel(order.channel, context.rules);
+    return orderSlot(order.minute!, context.rules);
   });
   const current = byCategory(context.current);
   const previous = byCategory(context.previous);
   const slotKeys = context.filters.timeSlot ? [context.filters.timeSlot] : options.slots;
   const channels = context.filters.channel ? [context.filters.channel] : options.channels;
-  const categories = dimension === 'time_slot' ? slotKeys.map((key) => ({ key, label: timeSlots[key] }))
+  const categories = dimension === 'time_slot' ? slotKeys.map((key) => ({ key, label: slotLabel(key, context.rules) }))
     : dimension === 'channel' ? channels.map((key) => ({ key, label: key }))
       : [{ key: 'bundle', label: '组合单' }, { key: 'single', label: '单品单' }];
 
@@ -203,8 +254,8 @@ export function queryBreakdown(dataset: Dataset, context: Context, summary: Summ
     const a = summarize(current.get(key) ?? [], summary.coverage.current.covered)[measure];
     const b = summarize(previous.get(key) ?? [], summary.coverage.previous.covered)[measure];
     return dimension === 'product_mix'
-      ? { label, current: a, previous: b, currentShare: a !== null && summary.current.orders ? a / summary.current.orders * 100 : null,
-        previousShare: b !== null && summary.previous.orders ? b / summary.previous.orders * 100 : null }
+      ? { label, current: a, previous: b, currentShare: a !== null && summary.current.orders ? (current.get(key)?.length ?? 0) / summary.current.orders * 100 : null,
+        previousShare: b !== null && summary.previous.orders ? (previous.get(key)?.length ?? 0) / summary.previous.orders * 100 : null }
       : { label, current: a, previous: b };
   });
 }
@@ -247,9 +298,10 @@ export function formatRange(range: DateRange, compact = false) {
   return `${formatDate(range.start, compact)} 至 ${formatDate(range.end, compact)}`;
 }
 
-export function incompleteNotice({ coverage }: Summary) {
+export function incompleteNotice({ coverage, missingFields }: Summary) {
   return (['current', 'previous'] as const).flatMap((key) => {
     const { covered, total } = coverage[key];
-    return covered === total ? [] : [`${key === 'current' ? '本期' : '对比期'}仅覆盖 ${covered}/${total} 天`];
+    const fields = missingFields?.[key].map((field) => field === 'channel' ? '渠道' : '支付时分');
+    return covered === total ? [] : [`${key === 'current' ? '本期' : '对比期'}仅覆盖 ${covered}/${total} 天${fields?.length ? `，缺少${fields.join('、')}` : ''}`];
   }).join('，');
 }

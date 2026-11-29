@@ -1,9 +1,11 @@
-import { datesIn, formatMetric, formatRange, incompleteNotice, isComparable, percentChange, queryBreakdown, queryMetrics, shiftDate, timeSlots, type Context, type Dataset, type DetailRow, type Dimension, type Order, type Scene, type Summary } from './orders';
+import type { SemanticSnapshot } from './semantics';
+import { datesIn, formatMetric, formatRange, incompleteNotice, isComparable, percentChange, queryBreakdown, queryMetrics, shiftDate, slotLabel, timeSlots, type Context, type Dataset, type DetailRow, type Dimension, type Order, type Scene, type Summary } from './orders';
 
 const store = { id: 'qingchuang-wensan', name: '晴窗咖啡（文三路店）' };
 const range = { start: '2026-10-30', end: '2026-11-26' };
 const usualOrders = [66, 79, 72, 64, 69, 76, 72];
 const salesWeeks = [[64, 77, 70, 62, 67, 74, 70], [67, 76, 70, 63, 66, 75, 68], usualOrders, [67, 78, 73, 65, 70, 74, 71]];
+const laterOrders = [55, 62, 59, 51, 60, 61, 58];
 const quieterOrders = [58, 69, 63, 53, 65, 57, 61];
 const usualTicket = [3440, 3520, 3450, 3310, 3480, 3420, 3490];
 const lowerTicket = [2920, 3000, 2970, 2880, 2990, 2920, 2950];
@@ -18,7 +20,7 @@ export function demoDataset(scene: Scene): Dataset {
     const changed = weekIndex === salesWeeks.length - 1;
     const fewerOrders = changed && scene !== 'ticket';
     const reducedTicket = changed && scene === 'ticket';
-    const count = fewerOrders ? quieterOrders[index] : baseOrders;
+    const count = scene === 'channel' && changed ? laterOrders[index] : fewerOrders ? quieterOrders[index] : baseOrders;
     const afternoon = fewerOrders ? quieterAfternoon[index] : usualAfternoon[index];
     const remaining = count - afternoon;
     const morning = Math.round(remaining * 0.45);
@@ -30,7 +32,7 @@ export function demoDataset(scene: Scene): Dataset {
         : row < count - evening ? (changed && scene === 'missing' ? null : 930) : 1110;
       return {
         id: `${date}-${row}`, date, minute, revenueCents: reducedTicket ? lowerTicket[index] : usualTicket[index],
-        channel: (row + index) % 3 === 0 ? '外卖' : '门店',
+        channel: (scene === 'channel' ? row < Math.ceil(usualOrders[index] / 3) : (row + index) % 3 === 0) ? (scene === 'orders' && row % 2 === 0 ? '平台外送' : '外卖') : '门店',
         type: (row + index * 7) % count < bundles ? 'bundle' : 'single',
       };
     });
@@ -41,7 +43,7 @@ export function demoDataset(scene: Scene): Dataset {
 }
 
 export type Call = {
-  tool: 'query_metrics' | 'query_breakdown' | 'review_action' | 'read_skill_file' | 'ask_user';
+  tool: 'query_metrics' | 'query_breakdown' | 'review_action' | 'read_skill_file' | 'ask_user' | 'read_business_context' | 'propose_memory';
   label: string;
   status: 'ok' | 'missing' | 'error';
   input: Record<string, unknown>;
@@ -59,6 +61,7 @@ export type Report = {
   detailStatus: Call['status'];
   insight: Insight;
   calls: Call[];
+  semantics?: SemanticSnapshot;
 };
 
 export function selectDimension(context: Context, summary: Summary): Dimension {
@@ -110,9 +113,9 @@ export function dashboardInsight(dataset: Dataset, context: Context, summary: Su
   return describeInsight(summary, dimension, queryBreakdown(dataset, context, summary, dimension));
 }
 
-export function analyze(dataset: Dataset, context: Context, retry?: Report): Report {
+export function analyze(dataset: Dataset, context: Context, retry?: Report, semantics?: SemanticSnapshot): Report {
   const summary = retry?.summary ?? queryMetrics(dataset, context);
-  const dimension = retry?.dimension ?? selectDimension(context, summary);
+  const dimension = retry?.dimension ?? semantics?.firstDimension ?? selectDimension(context, summary);
   const simulateFailure = dataset.source.kind === 'demo' && dataset.source.scene === 'failure' && !retry;
   const rows = simulateFailure ? [] : queryBreakdown(dataset, context, summary, dimension);
   const detailStatus = simulateFailure ? 'error' : !rows.length || !isComparable(summary) ? 'missing' : 'ok';
@@ -120,9 +123,12 @@ export function analyze(dataset: Dataset, context: Context, retry?: Report): Rep
     tool: 'query_breakdown', label: '明细查询', status: detailStatus, input: { ...context, dimension },
     output: simulateFailure ? { code: 'DEMO_QUERY_TIMEOUT', message: '查询超时，请重试。' } : { rows, available: rows.length > 0, coverage: summary.coverage },
   };
-  const calls: Call[] = retry?.calls ?? [{ tool: 'query_metrics', label: '周期指标查询', status: isComparable(summary) ? 'ok' : 'missing', input: context, output: summary }];
+  const semanticCall: Call[] = semantics?.id ? [{ tool: 'read_business_context', label: '读取业务信息', status: 'ok',
+    input: { storeId: context.storeId, datasetId: context.datasetId, current: context.current, previous: context.previous, filters: context.filters, semanticContextId: semantics.id },
+    output: { metricVersion: semantics.metricVersion, available: semantics.available, entries: semantics.entries, firstDimension: semantics.firstDimension } }] : [];
+  const calls: Call[] = retry?.calls ?? [...semanticCall, { tool: 'query_metrics', label: '周期指标查询', status: isComparable(summary) ? 'ok' : 'missing', input: context, output: summary }];
   const insight = simulateFailure ? { title: '周期指标已查到', body: '明细查询超时，可以重试。' } : describeInsight(summary, dimension, rows);
-  return { context, summary, dimension, detailStatus, insight, calls: [...calls, detail] };
+  return { context, summary, dimension, detailStatus, insight, calls: [...calls, detail], semantics: retry?.semantics ?? semantics };
 }
 
 export const actionStatuses = { planned: '计划执行', done: '已执行', skipped: '未执行' } as const;
@@ -142,8 +148,15 @@ export function actionFor(report: Report, confirmation?: Confirmation) {
   if (report.dimension !== 'time_slot' || !report.insight.series) {
     return { type: '先核查', title: '核对接单和营业安排', detail: '回看所选周期的营业时间和各渠道接单记录，确认是否出现暂停营业或下架。', when: '下一个可比周期结束后', watch: '分项订单量' };
   }
+  const recalled = report.semantics?.entries.find(({ entry }) => entry.kind === 'action' && entry.target === (confirmation === 'stockout' ? '提前售罄' : confirmation === 'stock-ok' ? '库存正常' : ''));
+  if (recalled?.entry.positive && confirmation === 'stockout') {
+    return { type: '小范围试做', title: recalled.entry.alias!, detail: recalled.entry.description, when: '试做 3 个可比营业日后', watch: '时段订单量、售罄时间与损耗' };
+  }
+  if (recalled && !recalled.entry.positive) {
+    return { type: '先核查', title: '核对上次行动未达预期的条件', detail: recalled.entry.description, when: '核对备货和损耗记录后', watch: '时段订单量、售罄时间与损耗' };
+  }
   if (confirmation === 'stockout') {
-    return { type: '小范围试做', title: '在下滑时段前小批量补货', detail: '接下来 3 个可比营业日，少量补齐提前售罄的商品，记录售罄时间和剩余件数。', when: '试做 3 个可比营业日后', watch: '时段订单量、售罄时间与损耗' };
+    return { type: '小范围试做', title: '在下滑时段前小批量补货', detail: `接下来 3 个可比营业日，少量补齐提前售罄的商品，记录售罄时间和剩余件数。${report.semantics?.entries.some(({ entry }) => entry.kind === 'constraint' && /每天只能安排一次补货/.test(entry.description)) ? '使用当天唯一一次补货。' : ''}`, when: '试做 3 个可比营业日后', watch: '时段订单量、售罄时间与损耗' };
   }
   if (confirmation === 'stock-ok') {
     return { type: '先核查', title: '核对该时段的外卖接单状态', detail: '检查是否有暂停接单、缩短营业时间或临时下架的情况。', when: '核对接单记录后', watch: '时段订单量' };
@@ -168,7 +181,7 @@ export function reviewAction(report: Report): { text: string; call: Call } {
   const productMix = report.dimension === 'product_mix';
   const rows = queryBreakdown(dataset, context, summary, productMix ? 'product_mix' : 'time_slot');
   const slot = report.context.filters.timeSlot || 'afternoon';
-  const selected = productMix ? rows[0] : rows.find((row) => row.label === timeSlots[slot]);
+  const selected = productMix ? rows[0] : rows.find((row) => row.label === slotLabel(slot, context.rules));
   const metric = productMix ? '组合订单占比' : `${slot === 'afternoon' ? '下午' : timeSlots[slot]}订单量`;
   const unit = productMix ? '%' : ' 单';
   const current = productMix ? selected?.currentShare ?? null : selected?.current ?? null;

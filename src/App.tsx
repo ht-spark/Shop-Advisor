@@ -3,7 +3,9 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { AppSettings, usePreferences } from './AppSettings';
 import { demoDataset, selectDimension } from './demo';
 import { loadDatasets, saveDataset } from './datasetStorage';
-import { allFilters, datasetOptions, dimensionKeys, isDate, makeContext, metricKeys, queryMetrics, sceneKeys, timeSlots, type Dataset, type Dimension, type Filters, type Metric, type Period, type Scene, type TimeSlot } from './orders';
+import { allFilters, canonicalChannel, datasetOptions, metricVersion, dimensionKeys, isDate, makeContext, metricKeys, queryMetrics, sceneKeys, timeSlots, type Dataset, type Dimension, type Filters, type Metric, type Period, type Scene, type TimeSlot } from './orders';
+import { profileRules, type SemanticWorkspace } from './semantics';
+import { bindDataset, getWorkspace, scopeFor } from './semanticsApi';
 import { useAnalysis } from './useAnalysis';
 import { piStatus, type PiStatus, type UpdatePi } from './piApi';
 import { isThinkingLevel, supportsThinkingLevel, type ThinkingLevel } from './modelOptions';
@@ -11,7 +13,7 @@ import { isThinkingLevel, supportsThinkingLevel, type ThinkingLevel } from './mo
 const ImportOrders = lazy(() => import('./ImportOrders'));
 const Analysis = lazy(() => import('./Analysis'));
 const Dashboard = lazy(() => import('./Dashboard'));
-const selectableScenes = sceneKeys.filter((scene) => scene !== 'missing');
+const selectableScenes = sceneKeys;
 const modelPreference = 'shop-advisor.selected-model';
 const thinkingPreference = 'shop-advisor.thinking-levels';
 type View = 'dashboard' | 'analysis';
@@ -58,6 +60,8 @@ function readThinkingLevels(): Record<string, ThinkingLevel> {
 }
 
 export function App() {
+  const [semantics, setSemantics] = useState<{ datasetId: string; workspace: SemanticWorkspace }>();
+  const [semanticsRevision, setSemanticsRevision] = useState(0);
   const [location, setLocation] = useState(readLocation);
   const [imports, setImports] = useState<Dataset[]>([]);
   const [loading, setLoading] = useState(true);
@@ -80,14 +84,17 @@ export function App() {
   const { view, scene, metric } = location;
   const imported = imports.find((item) => item.id === location.dataset);
   const dataset = imported ?? demoDataset(scene);
-  const options = useMemo(() => datasetOptions(dataset), [dataset]);
-  const { channels, slots } = options;
+  const workspace = semantics?.datasetId === dataset.id ? semantics.workspace : undefined;
   const period = typeof location.period === 'number' || (location.period.start >= dataset.range.start && location.period.end <= dataset.range.end) ? location.period : 7;
+  const rules = useMemo(() => profileRules(workspace?.entries ?? [], makeContext(dataset, period, metric).current), [workspace, dataset, period, metric]);
+  const base = useMemo(() => ({ ...makeContext(dataset, period, metric), rules }), [dataset, period, metric, rules]);
+  const options = useMemo(() => datasetOptions(dataset, base), [dataset, base]);
+  const { channels, slots } = options;
   const filters = useMemo<Filters>(() => ({
-    channel: channels.includes(location.filters.channel) ? location.filters.channel : '',
-    timeSlot: location.filters.timeSlot && slots.includes(location.filters.timeSlot) ? location.filters.timeSlot : '',
-  }), [channels, slots, location.filters]);
-  const context = useMemo(() => makeContext(dataset, period, metric, filters), [dataset, period, metric, filters]);
+    ...location.filters, channel: canonicalChannel(location.filters.channel, rules) ?? '',
+  }), [rules, location.filters]);
+  const context = useMemo(() => ({ ...base, storeId: workspace?.store?.id ?? base.storeId, storeName: workspace?.store?.name ?? base.storeName, filters, metricVersion }),
+    [base, filters, workspace?.store]);
   const summary = useMemo(() => queryMetrics(dataset, context), [dataset, context]);
   const suggested = selectDimension({ ...context, metric: 'revenue' }, summary);
   const defaultDimension = options.dimensions.includes(suggested) ? suggested : options.dimensions[0];
@@ -95,7 +102,17 @@ export function App() {
   const model = modelId === null ? pi.models[0] ?? null : pi.models.find((item) => item.id === modelId) ?? null;
   const quickLevel = model ? thinkingLevels[model.id] : undefined;
   const thinkingLevel = quickLevel && model && supportsThinkingLevel(model, quickLevel) ? quickLevel : undefined;
-  const flow = useAnalysis(dataset, period, filters, imports, model, thinkingLevel);
+  const flow = useAnalysis(dataset, period, filters, imports, model, thinkingLevel, rules, workspace?.entries);
+
+  useEffect(() => {
+    let valid = true;
+    void getWorkspace(scopeFor(dataset), dataset.id).then((workspace) => {
+      if (valid) setSemantics({ datasetId: dataset.id, workspace });
+    }).catch(() => {});
+    return () => { valid = false; };
+  }, [dataset, semanticsRevision]);
+
+  const refreshSemantics = useCallback(() => setSemanticsRevision((value) => value + 1), []);
 
   useEffect(() => { void piStatus().then(setPi).catch(() => {}); }, []);
 
@@ -157,6 +174,7 @@ export function App() {
 
   async function finishImport(item: Dataset) {
     const saved = await saveDataset(item);
+    await bindDataset(saved, saved.store.id);
     setImports((current) => sortImports([saved, ...current.filter(({ id }) => id !== saved.id)]));
     setStorageError(false);
     activateImport(saved);
@@ -205,11 +223,11 @@ export function App() {
           {view === 'dashboard' ? (
             <Dashboard headingRef={headingRef} dataset={dataset} onImport={() => setImporting(true)} context={context} summary={summary} dimension={dimension} available={options.dimensions} pickDimension={(dimension) => update({ dimension })}
               period={period} filters={filters} channelOptions={channels} timeOptions={slots} pickPeriod={(period) => update({ period })} pickFilters={(filters) => update({ filters })}
-              pickMetric={(metric) => update({ metric })} onAnalyze={fromDashboard} />
+              pickScene={(scene) => update({ scene, dataset: '', filters: allFilters, dimension: undefined })} pickMetric={(metric) => update({ metric })} onAnalyze={fromDashboard} />
           ) : (
             <Analysis headingRef={headingRef} flow={flow} dataset={dataset} context={context} skills={pi.skills} models={pi.models}
               selectModel={selectModel} thinkingLevel={thinkingLevel} selectThinkingLevel={selectThinkingLevel}
-              updatePi={updatePi} openSettings={openSettings} onImport={() => setImporting(true)} />
+              updatePi={updatePi} refreshSemantics={refreshSemantics} openSettings={openSettings} onImport={() => setImporting(true)} />
           )}
         </Suspense>
       )}

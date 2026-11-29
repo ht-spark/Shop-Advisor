@@ -1,0 +1,467 @@
+import { ArrowLeft, ChevronDown, ChevronRight, Clock3, Ellipsis, Pencil, Plus, Search, Store, X } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { OptionPicker, type PickerOption } from './OptionPicker';
+import { datasetOptions, dimensions, formatRange, metrics, timeSlots, type Context, type Dataset } from './orders';
+import { entryKinds, entryStatuses, industryEntries, memoryKinds, profileKinds, type EntryInput, type EntryKind, type SemanticEntry, type SemanticStore, type SemanticWorkspace } from './semantics';
+import { bindDataset, entryHistory, getWorkspace, saveSemanticEntry, saveStore, scopeFor, SemanticRequestError } from './semanticsApi';
+import { useAnchoredPopover } from './useAnchoredPopover';
+
+const knowledgeKinds: EntryKind[] = ['knowledge'];
+type Tab = 'profile' | 'knowledge' | 'metrics' | 'memory';
+const tabs: { id: Tab; label: string; kinds: EntryKind[] }[] = [
+  { id: 'profile', label: '门店档案', kinds: profileKinds },
+  { id: 'knowledge', label: '行业知识', kinds: knowledgeKinds },
+  { id: 'metrics', label: '指标口径', kinds: ['metric_definition'] },
+  { id: 'memory', label: '记忆管理', kinds: memoryKinds },
+];
+export type SemanticSelection = { tab?: Tab; entry?: string; taskId?: string };
+type OnSave = (entry: EntryInput, current?: SemanticEntry, historyVersion?: number) => Promise<void>;
+const dateTime = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short' });
+const metricOptions = Object.entries(metrics).map(([value, label]) => ({ value, label }));
+const dimensionOptions = Object.entries(dimensions).map(([value, label]) => ({ value, label }));
+const slotOptions = Object.entries(timeSlots).filter(([key]) => key !== 'other').map(([value, label]) => ({ value, label }));
+const directions = [{ value: 'down', label: '下滑' }, { value: 'up', label: '上升' }];
+const statusOptions = [{ value: '', label: '全部状态' }, ...Object.entries(entryStatuses).map(([value, label]) => ({ value, label }))];
+
+export function EntryEditor({ initial, current, kinds, title, submitLabel = '保存', save, close, revisionList, sealKind = false, showHistory = false, historyError, showTask }: {
+  initial: EntryInput; current?: SemanticEntry; kinds: EntryKind[]; title: string; submitLabel?: string;
+  save: OnSave; close: () => void; revisionList?: SemanticEntry[]; sealKind?: boolean; showHistory?: boolean; historyError?: string; showTask?: (id: string) => boolean;
+}) {
+  const [draft, setDraft] = useState(initial);
+  const [original, setOriginal] = useState(current);
+  const [latest, setLatest] = useState<SemanticEntry>();
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [validateChoices, setValidateChoices] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const dirty = JSON.stringify(draft) !== JSON.stringify(initial);
+  const memory = memoryKinds.includes(draft.kind);
+  const metricDefinition = draft.kind === 'metric_definition';
+  const timed = ['event', 'schedule', 'slot'].includes(draft.kind);
+  const experience = draft.kind === 'diagnosis' || draft.kind === 'action';
+
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+
+  function dismiss() {
+    if (!saving && (!dirty || window.confirm('放弃未保存的修改？'))) close();
+  }
+
+  function sync<K extends keyof EntryInput>(key: K, value: EntryInput[K]) {
+    setDraft((item) => ({ ...item, [key]: value }));
+  }
+
+  async function submit(value = draft, version?: number) {
+    if (saving) return;
+    setError('');
+    if (version === undefined && (
+      (value.kind === 'slot' && !value.target)
+      || (experience && !value.metric)
+      || (value.kind === 'diagnosis' && (!value.direction || !value.dimension))
+    )) {
+      setValidateChoices(true);
+      requestAnimationFrame(() => dialog.current?.querySelector<HTMLElement>('.picker-field[aria-invalid="true"]')?.focus());
+      return;
+    }
+    setLatest(undefined);
+    setSaving(true);
+    try { await save(value, original, version); }
+    catch (reason) {
+      setError(reason instanceof Error ? reason.message : '保存失败，请重试。');
+      if (reason instanceof SemanticRequestError && reason.latest && 'kind' in reason.latest) setLatest(reason.latest);
+    } finally { setSaving(false); }
+  }
+
+  function field(key: keyof EntryInput, label: string, type = 'text', required = false) {
+    const time = key === 'startTime' || key === 'endTime';
+    const maxLength = key === 'title' ? 120 : key === 'unit' ? 40 : key === 'dataFields' ? 300 : undefined;
+    const input = <input type={type} required={required} maxLength={maxLength} placeholder={time ? 'HH:mm' : undefined}
+      data-empty={type === 'date' && !draft[key] ? true : undefined} value={String(draft[key] ?? '')}
+      onChange={(event) => sync(key, event.target.value)} />;
+    return <label className="field">
+      {label}
+      {time ? <span className="semantic-field-clock"><Clock3 size={15} aria-hidden="true" />{input}</span> : input}
+    </label>;
+  }
+
+  function choice<K extends 'target' | 'metric' | 'direction' | 'dimension'>(key: K, label: string, options: readonly PickerOption<string>[], required = false) {
+    const value = draft[key] ?? '';
+    return <OptionPicker label={label} value={value}
+      summary={required && !value ? '请选择' : undefined} options={options} disabled={saving}
+      error={required && validateChoices && !value ? '请选择' + label + '。' : undefined}
+      onChange={(next) => sync(key, next as EntryInput[K])} />;
+  }
+
+  return <dialog ref={dialog} className="task-dialog semantics-dialog" aria-label={title} onCancel={(event) => { event.preventDefault(); dismiss(); }}>
+    <form onSubmit={(event) => { event.preventDefault(); void submit(); }}>
+      <header className="semantic-editor-heading"><h2>{title}</h2></header>
+      {current && <EntryProvenance entry={current} showTask={showTask} />}
+      <fieldset className="semantic-fields" disabled={saving}>
+        {!current && !sealKind && <OptionPicker label="类型" value={draft.kind} disabled={saving}
+          options={kinds.map((kind) => ({ value: kind, label: entryKinds[kind] }))}
+          onChange={(kind) => { setValidateChoices(false); setDraft({ kind, title: '', description: '', status: draft.status }); }} />}
+        {field('title', metricDefinition ? '指标名称' : '名称', 'text', true)}
+        {metricDefinition && field('unit', '单位', 'text', true)}
+        <label className="field semantic-wide">{metricDefinition ? '计算口径' : '说明'}<textarea rows={3} value={draft.description} required maxLength={2000} onChange={(event) => sync('description', event.target.value)} /></label>
+        {metricDefinition && <label className="field semantic-wide">所需数据
+          <textarea rows={2} required maxLength={300} value={draft.dataFields ?? ''} onChange={(event) => sync('dataFields', event.target.value)} />
+        </label>}
+        {draft.kind === 'knowledge' && choice('target', '对应指标', [{ value: '', label: '补充说明' }, ...metricOptions])}
+        {draft.kind === 'slot' && choice('target', '标准时段', slotOptions, true)}
+        {['channel', 'product', 'slot'].includes(draft.kind) && field('alias', '别名', 'text', draft.kind !== 'slot')}
+        {['channel', 'product', 'event', 'follow_up', 'action'].includes(draft.kind) && field('target', draft.kind === 'event' ? '具体事项' : draft.kind === 'action' ? '已核实原因（提前售罄／库存正常）' : draft.kind === 'follow_up' ? '跟进对象' : '标准名称', 'text', ['channel', 'product', 'event', 'action'].includes(draft.kind))}
+        {memory && field('channel', '适用渠道', 'text', draft.kind === 'event')}
+        {draft.kind !== 'knowledge' && !metricDefinition && <>{field('start', '起始日期', 'date', draft.kind === 'event')}{field('end', '截止日期', 'date', draft.kind === 'event')}</>}
+        {(timed || experience) && <>{field('startTime', '开始时刻', 'text', draft.kind === 'event' || draft.kind === 'slot')}{field('endTime', '结束时刻', 'text', draft.kind === 'event' || draft.kind === 'slot')}</>}
+        {draft.kind === 'action' && field('alias', '可复用行动', 'text', true)}
+        {experience && <>
+          {choice('metric', '适用指标', metricOptions, true)}
+          {draft.kind === 'diagnosis' && <>{choice('direction', '变化方向', directions, true)}{choice('dimension', '优先查询', dimensionOptions, true)}</>}
+          {field('exception', draft.kind === 'action' ? '例外经营约束（填写档案条目名称）' : '例外渠道')}
+          <label className="semantic-check"><input type="checkbox" checked={Boolean(draft.positive)} onChange={(event) => sync('positive', event.target.checked)} />正向经验</label>
+        </>}
+        {memory && <label className="semantic-check"><input type="checkbox" checked={Boolean(draft.verified)} onChange={(event) => sync('verified', event.target.checked)} />店主已核实</label>}
+        {draft.kind === 'follow_up' && <label className="semantic-check"><input type="checkbox" checked={Boolean(draft.completed)} onChange={(event) => sync('completed', event.target.checked)} />已完成跟进</label>}
+      </fieldset>
+      {metricDefinition && <p className="form-caption">保存后可供分析参考。看板仍使用内置指标计算。</p>}
+      {current?.status === 'pending' && <p className="form-caption">确认后，这条内容会用于匹配的后续任务。请核对适用范围与核实状态。</p>}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {latest && <div className="semantic-conflict"><p>当前版本 v{latest.version} · {latest.title} · {latest.description}</p>
+        <button type="button" className="button button-outline" onClick={() => { setOriginal(latest); setLatest(undefined); setError(''); }}>使用新版为基础并保留我的修改</button>
+      </div>}
+      {current && (showHistory || (revisionList && revisionList.length > 1)) && <details className="semantic-revisions" open={showHistory || undefined}>
+        <summary><ChevronDown size={15} aria-hidden="true" />历史版本</summary>
+        {revisionList ? <ul>{revisionList.map((version) => <li key={version.version}>
+          <span>v{version.version} · {version.title} · {entryStatuses[version.status]}</span>
+          <p>{dateTime.format(new Date(version.updatedAt))} · {version.description}</p>
+          {version.kind === 'metric_definition' && <p>单位 {version.unit} · 所需数据 {version.dataFields}</p>}
+          {current.version !== version.version && <button className="text-button" type="button" disabled={saving} onClick={() => { if (window.confirm(`将 v${version.version} 恢复为新版本？`)) void submit(draft, version.version); }}>恢复此版本</button>}
+        </li>)}</ul> : historyError ? <p className="form-error" role="alert">{historyError}</p> : <p role="status">正在读取历史版本…</p>}
+      </details>}
+      <div className="task-dialog-actions">
+        <button type="button" className="button button-outline" disabled={saving} onClick={dismiss}>取消</button>
+        {current?.status === 'pending' && <button type="submit" className="button button-outline" disabled={saving}>保存草稿</button>}
+        {current?.status === 'pending' ? <button type="button" className="button button-primary" disabled={saving}
+          onClick={(event) => { if (event.currentTarget.form?.reportValidity()) void submit({ ...draft, status: 'enabled' }); }}>确认并保存</button>
+          : <button type="submit" className="button button-primary" disabled={saving}>{saving ? '正在保存' : submitLabel}</button>}
+      </div>
+    </form>
+  </dialog>;
+}
+
+function StoreEditor({ store, suggestedName, scope, close, onSaved }: {
+  store?: SemanticStore; suggestedName?: string; scope: SemanticStore['scope']; close: () => void; onSaved: (store: SemanticStore) => void;
+}) {
+  const [name, setName] = useState(store?.name ?? suggestedName ?? '');
+  const [timeZone, setTimeZone] = useState(store?.timeZone ?? 'Asia/Shanghai');
+  const [version, setVersion] = useState(store?.version);
+  const [latest, setLatest] = useState<SemanticStore>();
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const dirty = name !== (store?.name ?? suggestedName ?? '') || timeZone !== (store?.timeZone ?? 'Asia/Shanghai');
+  function dismiss() { if (!saving && (!dirty || window.confirm('放弃未保存的修改？'))) close(); }
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setSaving(true);
+    setError('');
+    setLatest(undefined);
+    try { onSaved(await saveStore({ scope, id: store?.id, version, name, timeZone })); }
+    catch (reason) {
+      setError(reason instanceof Error ? reason.message : '保存门店失败。');
+      if (reason instanceof SemanticRequestError && reason.latest && 'scope' in reason.latest) setLatest(reason.latest);
+    } finally { setSaving(false); }
+  }
+  return <dialog className="task-dialog semantics-dialog" aria-label={store ? '编辑门店' : '创建门店'} ref={dialog} onCancel={(event) => { event.preventDefault(); dismiss(); }}>
+    <form onSubmit={(event) => void submit(event)}>
+      <header className="semantic-editor-heading"><h2>{store ? '编辑门店' : '创建门店'}</h2></header>
+      {store && <p className="form-caption">门店 ID {store.id} · v{store.version} · {dateTime.format(new Date(store.updatedAt))}</p>}
+      <div className="semantic-fields"><label className="field">门店名称<input value={name} onChange={(event) => setName(event.target.value)} required maxLength={120} disabled={saving} /></label>
+        <label className="field">门店时区<input value={timeZone} onChange={(event) => setTimeZone(event.target.value)} required maxLength={80} disabled={saving} /></label></div>
+      {error && <p className="form-error" role="alert">{error}</p>}
+      {latest && <p>当前版本 v{latest.version} · {latest.name} · {latest.timeZone} <button type="button" className="text-button" onClick={() => { setVersion(latest.version); setLatest(undefined); }}>以当前版本继续</button></p>}
+      <div className="task-dialog-actions"><button type="button" className="button button-outline" disabled={saving} onClick={dismiss}>取消</button>
+        <button type="submit" className="button button-primary" disabled={saving}>{saving ? '正在保存' : '保存门店'}</button></div>
+    </form>
+  </dialog>;
+}
+
+function EntryProvenance({ entry, showTask }: { entry: SemanticEntry; showTask?: (id: string) => boolean }) {
+  const [missingTask, setMissingTask] = useState(false);
+  const { source } = entry;
+  return <details className="semantic-source">
+    <summary><ChevronDown size={15} aria-hidden="true" />{source ? '来源与证据' : '条目详情'}</summary>
+    <p>v{entry.version} · 更新于 {dateTime.format(new Date(entry.updatedAt))}</p>
+    {source ? <>
+      <p>来源 {source.title} · {source.datasetId}</p>
+      {source.evidence.map((item, index) => <p key={index}>{item}</p>)}
+      {showTask && <button type="button" className="text-button" onClick={() => setMissingTask(!showTask(source.taskId))}>打开来源任务</button>}
+      {missingTask && <p role="status">来源任务已删除，仍可查看保留的证据。</p>}
+    </> : <p>来源 {entry.origin === 'demo' ? '演示档案' : '店主维护'}</p>}
+  </details>;
+}
+
+function EntryRow({ entry, edit, setStatus }: {
+  entry: SemanticEntry; edit: (history?: boolean) => void; setStatus: (status: SemanticEntry['status']) => void;
+}) {
+  const menuId = useId();
+  const { trigger, panel, positionPanel } = useAnchoredPopover('end', false);
+  const range = entry.start || entry.end ? `${entry.start ?? '不限'} 至 ${entry.end ?? '不限'}` : '';
+  const time = entry.startTime && entry.endTime ? `${entry.startTime}–${entry.endTime}` : '';
+  const memory = memoryKinds.includes(entry.kind);
+  const pending = entry.status === 'pending';
+  const alias = (entry.kind === 'channel' || entry.kind === 'product') && entry.alias && entry.target ? `${entry.alias} → ${entry.target}` : '';
+  const value = alias || time || (entry.kind === 'action' ? entry.alias : '');
+  const label = alias && entry.alias === entry.title ? entryKinds[entry.kind] : entry.title;
+  const metadata = [
+    (label !== entryKinds[entry.kind] || memory) && entryKinds[entry.kind],
+    range && `${memory ? '适用' : '生效'} ${range}`, entry.channel, entry.exception && `例外 ${entry.exception}`, entry.completed && '已完成',
+  ].filter(Boolean).join(' · ');
+
+  function menuAction(action: () => void) {
+    panel.current?.hidePopover();
+    trigger.current?.focus({ preventScroll: true });
+    action();
+  }
+
+  return <article className="semantic-row" id={`semantics-${entry.id}`} tabIndex={-1}>
+    <div className="semantic-row-body">
+      <div className="semantic-row-heading">
+        <h3>{label}{value && <span className="semantic-value">{value}</span>}</h3>
+        {(memory || entry.status !== 'enabled') && <span className="semantic-status" data-state={entry.status}>{entryStatuses[entry.status]}</span>}
+        {memory && <span className="semantic-verification">{entry.verified ? '已核实' : '待核实'}</span>}
+      </div>
+      <p className="semantic-row-description">{entry.description}</p>
+      {entry.kind === 'metric_definition'
+        ? <p className="semantic-meta">单位 {entry.unit} · 所需数据 {entry.dataFields}</p>
+        : metadata && <p className="semantic-meta">{metadata}</p>}
+    </div>
+    <div className="semantic-row-actions">
+      <button type="button" className={pending ? 'button button-outline' : 'text-button'} aria-label={`${pending ? '查看并确认' : '编辑'}：${entry.title}`} onClick={() => edit()}>
+        {pending ? '查看并确认' : '编辑'}
+      </button>
+      {!pending && <>
+        <button type="button" className="text-button button-icon semantic-more" aria-label={`${entry.title}的更多操作`} title="更多操作"
+          ref={trigger} popoverTarget={menuId} onClick={positionPanel}><Ellipsis size={18} aria-hidden="true" /></button>
+        <div id={menuId} ref={panel} popover="auto" className="task-menu semantic-menu" role="group" aria-label={`${entry.title}的更多操作`}
+          onToggle={(event) => {
+            if (event.newState !== 'open') return;
+            positionPanel();
+            event.currentTarget.querySelector('button')?.focus({ preventScroll: true });
+          }}>
+          <button type="button" className="text-button" onClick={() => menuAction(() => edit(true))}>查看历史</button>
+          <button type="button" className={entry.status === 'enabled' ? 'text-button task-menu-delete' : 'text-button'}
+            onClick={() => menuAction(() => setStatus(entry.status === 'enabled' ? 'disabled' : 'enabled'))}>
+            {entry.status === 'enabled' ? '停用' : '恢复使用'}
+          </button>
+        </div>
+      </>}
+    </div>
+  </article>;
+}
+
+function IndustrySection({ title, items, capabilities }: {
+  title: string; items: typeof industryEntries; capabilities: ReturnType<typeof datasetOptions>['dimensions'];
+}) {
+  if (!items.length) return null;
+  return <section className="semantic-section" aria-label={title}>
+    <h2>{title}</h2>
+    <div className="semantic-list">{items.map((item) => <details className="semantic-metric" key={item.id}>
+      <summary><ChevronRight size={16} aria-hidden="true" /><span>{item.title}</span></summary>
+      <p>{item.description}</p>
+      {'metric' in item && <dl className="semantic-definitions">
+        <div><dt>单位</dt><dd>{item.metric.unit}</dd></div>
+        <div><dt>需要的数据</dt><dd>{item.metric.fields}</dd></div>
+        <div><dt>口径版本</dt><dd>{item.metric.version}</dd></div>
+        <div><dt>两期可用维度</dt><dd>{item.id === 'units' ? '缺少商品数量明细' : capabilities.map((key) => dimensions[key]).join('、')}</dd></div>
+      </dl>}
+    </details>)}</div>
+  </section>;
+}
+
+export default function SemanticsWorkspace({ dataset, context, selection, close, changed, showTask, sidebar }: {
+  dataset: Dataset; context: Context; selection: SemanticSelection; close: () => void; changed: () => void; showTask: (id: string) => boolean; sidebar?: ReactNode;
+}) {
+  const scope = scopeFor(dataset);
+  const [tab, setTab] = useState<Tab>(selection.tab ?? 'profile');
+  const [storeId, setStoreId] = useState('');
+  const [workspace, setWorkspace] = useState<SemanticWorkspace>();
+  const [refresh, setRefresh] = useState(0);
+  const [search, setSearch] = useState('');
+  const [kind, setKind] = useState('');
+  const [status, setStatus] = useState('');
+  const [editor, setEditor] = useState<{ entry?: SemanticEntry; versions?: SemanticEntry[]; history?: boolean; historyError?: string }>();
+  const [storeEditor, setStoreEditor] = useState<'new' | 'edit'>();
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [binding, setBinding] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const searchField = useRef<HTMLInputElement>(null);
+  const store = workspace?.store;
+  const currentTab = tabs.find((item) => item.id === tab)!;
+  const sectionTitle = { profile: '档案配置', knowledge: '门店补充条目', metrics: '门店自定义口径', memory: '门店记忆' }[tab];
+  const addLabel = { profile: '新增配置', knowledge: '新增补充条目', metrics: '新增指标口径', memory: '新增记忆' }[tab];
+  const query = search.trim().toLowerCase();
+  const visible = workspace?.entries.filter((item) => currentTab.kinds.includes(item.kind)
+    && (!kind || item.kind === kind) && (!status || item.status === status)
+    && (!query || [item.title, item.description, item.unit, item.dataFields, item.alias, item.target, item.startTime, item.endTime, entryKinds[item.kind]].some((value) => value?.toLowerCase().includes(query)))) ?? [];
+  if (tab === 'memory') visible.sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending') || b.updatedAt.localeCompare(a.updatedAt));
+  const capabilities = tab === 'metrics' ? datasetOptions(dataset, context).dimensions : [];
+  const builtInEntries = tab === 'knowledge' || tab === 'metrics'
+    ? industryEntries.filter((item) => ('metric' in item) === (tab === 'metrics') && `${item.title}\n${item.description}`.toLowerCase().includes(query))
+    : [];
+  const stores = workspace?.stores ?? [];
+  const storeNames = new Map<string, number>();
+  for (const item of stores) storeNames.set(item.name, (storeNames.get(item.name) ?? 0) + 1);
+
+  useEffect(() => { heading.current?.focus(); }, []);
+  useEffect(() => {
+    let valid = true;
+    void getWorkspace(scope, dataset.id, storeId || undefined).then((result) => {
+      if (valid) { setWorkspace(result); setLoading(false); }
+    }).catch((reason) => {
+      if (valid) { setError(reason.message); setLoading(false); }
+    });
+    return () => { valid = false; };
+  }, [scope, dataset.id, storeId, refresh]);
+  useEffect(() => {
+    if (!selection.entry || !workspace) return;
+    const row = document.getElementById(`semantics-${selection.entry}`);
+    row?.focus();
+  }, [selection.entry, workspace]);
+
+  function reload(message: string) {
+    setNotice(message);
+    setRefresh((value) => value + 1);
+    changed();
+  }
+  function choose(id: string) {
+    setWorkspace((current) => current && ({ ...current, store: current.stores.find((item) => item.id === id), entries: [] }));
+    setStoreId(id);
+    setError('');
+    setNotice('');
+  }
+  async function link() {
+    if (!store) return;
+    setBinding(true);
+    setError('');
+    try { await bindDataset(dataset, store.id); reload('订单版本已绑定到门店。'); }
+    catch (error) { setError(error instanceof Error ? error.message : '绑定失败。'); }
+    finally { setBinding(false); }
+  }
+  async function editEntry(entry: SemanticEntry, history = false) {
+    setEditor({ entry, history });
+    try {
+      const versions = await entryHistory(entry.storeId, entry.id);
+      setEditor((current) => current?.entry === entry ? { ...current, versions } : current);
+    } catch (reason) {
+      const historyError = reason instanceof Error ? reason.message : '无法读取历史版本。';
+      setEditor((current) => current?.entry === entry ? { ...current, historyError } : current);
+    }
+  }
+  async function setEntryStatus(entry: SemanticEntry, status: SemanticEntry['status']) {
+    setError('');
+    try { await saveSemanticEntry(entry.storeId, { ...entry, status }, entry); reload(status === 'enabled' ? '已恢复使用。' : '已停用。'); }
+    catch (reason) {
+      setError(reason instanceof Error ? reason.message : '无法更新状态。');
+      if (reason instanceof SemanticRequestError && reason.latest && 'kind' in reason.latest) void editEntry(reason.latest);
+    }
+  }
+  return <div className="semantic-scroll">
+    <div className="semantic-content">
+      <div className="semantic-heading">
+        <div className="semantic-heading-main">
+          <div className="semantic-navigation">{sidebar}<button type="button" className="text-button semantic-back" onClick={close}><ArrowLeft size={16} aria-hidden="true" />返回分析</button></div>
+          <h1 id="semantic-title" ref={heading} tabIndex={-1}>业务背景与记忆管理</h1>
+        </div>
+        <div className="semantic-store-controls">
+          <OptionPicker label="维护门店" value={store?.id ?? ''} disabled={loading || !stores.length}
+            summary={loading ? '正在读取门店…' : store?.name ?? '选择门店'} icon={<Store size={16} aria-hidden="true" />}
+            options={stores.map((item) => ({
+              value: item.id, label: item.name, description: (storeNames.get(item.name) ?? 0) > 1 ? item.id.slice(0, 8) : undefined,
+            }))} onChange={choose} />
+          <button type="button" className={workspace && !workspace.binding ? 'button button-primary' : 'button button-outline'}
+            disabled={loading} onClick={() => setStoreEditor('new')}><Plus size={16} aria-hidden="true" />创建门店</button>
+        </div>
+      </div>
+
+      <div className="semantic-tabs" role="group" aria-label="业务语义内容">
+        {tabs.map((item) => <button type="button" key={item.id} aria-pressed={item.id === tab}
+          onClick={() => { setTab(item.id); setKind(''); setStatus(''); setSearch(''); }}>{item.label}</button>)}
+      </div>
+
+      {loading && <p role="status">正在读取业务语义…</p>}
+      {error && <p role="alert" className="form-error">{error} <button type="button" className="text-button" onClick={() => { setError(''); setRefresh((value) => value + 1); }}>刷新</button></p>}
+      {notice && <p role="status" className="semantic-notice">{notice}</p>}
+      {!loading && !workspace?.binding && <div className="semantic-notice">
+        <p>当前订单版本尚未绑定门店。{scope === 'business' && `原订单记录的门店为「${dataset.store.name}」。`}</p>
+        {store && <button type="button" className="button button-outline" disabled={binding} onClick={() => void link()}>{binding ? '正在绑定' : '绑定到所选门店'}</button>}
+      </div>}
+      {workspace?.binding && store && workspace.binding.storeId !== store.id && <p className="semantic-notice">当前正在维护其他门店。返回分析后会继续原任务。</p>}
+
+      {tab === 'profile' && store && <div className="semantic-profile">
+        <p>时区 <strong>{store.timeZone}</strong></p>
+        <button type="button" className="text-button" onClick={() => setStoreEditor('edit')}><Pencil size={14} aria-hidden="true" />编辑门店</button>
+      </div>}
+      <div className="semantic-toolbar">
+        <div className="semantic-search">
+          <Search size={16} aria-hidden="true" />
+          <input ref={searchField} aria-label="搜索条目" placeholder="搜索名称或内容" type="search" value={search} onChange={(event) => setSearch(event.target.value)} />
+          {search && <button type="button" className="text-button button-icon semantic-clear-search" aria-label="清空搜索"
+            onClick={() => { setSearch(''); searchField.current?.focus(); }}><X size={15} aria-hidden="true" /></button>}
+        </div>
+        {tab === 'memory' && <>
+          <OptionPicker label="记忆类型" showLabel={false} value={kind} onChange={setKind}
+            options={[{ value: '', label: '全部类型' }, ...memoryKinds.map((value) => ({ value, label: entryKinds[value] }))]} />
+          <OptionPicker label="使用状态" showLabel={false} value={status} options={statusOptions} onChange={setStatus} />
+        </>}
+        {(store || tab === 'metrics') && tab !== 'knowledge' && <button type="button" className="button button-primary semantic-add" disabled={!store} onClick={() => setEditor({})}>
+          <Plus size={16} aria-hidden="true" />{addLabel}
+        </button>}
+      </div>
+      {(tab === 'knowledge' || tab === 'metrics') && <>
+        <IndustrySection title={currentTab.label} items={builtInEntries} capabilities={capabilities} />
+        {tab === 'knowledge' && !query && <button type="button" className="text-button semantic-profile-link" onClick={() => { setTab('profile'); setSearch(''); }}>
+          在门店档案配置时段和别名 <ChevronRight size={15} aria-hidden="true" />
+        </button>}
+        {query && !builtInEntries.length && !store && <p className="semantic-empty">没有匹配条目。</p>}
+      </>}
+      {store && (tab !== 'metrics' || !query || visible.length > 0 || builtInEntries.length === 0) && <section className="semantic-section" aria-label={sectionTitle}>
+        <div className="semantic-section-heading">
+          <h2>{sectionTitle}</h2>
+          {tab === 'knowledge' && <button type="button" className="button button-outline" onClick={() => setEditor({})}><Plus size={16} aria-hidden="true" />新增补充条目</button>}
+        </div>
+        {visible.length ? <div className="semantic-list">{visible.map((entry) => <EntryRow key={entry.id} entry={entry} edit={(history) => void editEntry(entry, history)}
+          setStatus={(status) => void setEntryStatus(entry, status)} />)}</div>
+          : <p className="semantic-empty">{query || kind || status ? '没有匹配条目。' : tab === 'memory' ? '还没有记忆。分析结束后，可以把核实的信息保存为草稿。' : tab === 'metrics' ? '还没有门店自定义口径。' : '还没有条目。'}</p>}
+      </section>}
+    </div>
+    {storeEditor && <StoreEditor scope={scope} store={storeEditor === 'edit' ? store : undefined} suggestedName={!workspace?.binding ? dataset.store.name : undefined}
+      close={() => setStoreEditor(undefined)} onSaved={(item) => { setStoreEditor(undefined); setStoreId(item.id); reload('门店已保存。'); }} />}
+    {editor && store && <EntryEditor initial={editor.entry ?? { kind: currentTab.kinds[0], title: '', description: '', status: 'enabled' }}
+      kinds={currentTab.kinds} sealKind={tab === 'metrics'} current={editor.entry} revisionList={editor.versions} showHistory={editor.history} historyError={editor.historyError} showTask={showTask}
+      title={tab === 'metrics' ? editor.entry ? '编辑指标口径' : addLabel : editor.entry?.status === 'pending' ? '确认业务条目' : editor.entry ? '编辑业务条目' : '新增业务条目'}
+      close={() => setEditor(undefined)}
+      save={async (entry, previous, version) => {
+        await saveSemanticEntry(store.id, entry, previous, version);
+        setEditor(undefined);
+        if (!previous && tab === 'metrics') setSearch('');
+        reload(tab === 'metrics' ? '指标口径已保存。' : '条目已保存。');
+      }} />}
+  </div>;
+}
+
+export function formatIntersections(value: { current?: Context['current']; previous?: Context['previous'] } | undefined) {
+  return [value?.current && `本期 ${formatRange(value.current, true)}`, value?.previous && `对比期 ${formatRange(value.previous, true)}`].filter(Boolean).join(' · ');
+}

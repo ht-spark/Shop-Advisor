@@ -2,7 +2,7 @@ import { ArrowRight, ChevronDown, Info, Store } from 'lucide-react';
 import { useState, type Ref } from 'react';
 import { Breakdown, ChartLegend } from './Breakdown';
 import { dashboardInsight } from './demo';
-import { formatDifference, formatMetric, incompleteNotice, isComparable, metricKeys, metrics, percentChange, timeSlots, type Metric, type Summary } from './orders';
+import { formatDifference, formatMetric, incompleteNotice, isComparable, metricDefinitions, metricKeys, metrics, percentChange, slotLabel, type Metric, type Summary } from './orders';
 import { Delta } from './ui';
 import { TrendChart, TrendTable } from './TrendChart';
 import { DateControls, WorkspaceControls, type ControlsProps } from './WorkspaceControls';
@@ -24,15 +24,15 @@ export default function Dashboard({ summary, headingRef, pickMetric, onAnalyze, 
       <div className="dashboard-header">
         <div className="dashboard-heading">
           <h1 id="page-title" tabIndex={-1} ref={headingRef}>经营概览</h1>
-          <p className="store-caption"><Store size={16} aria-hidden="true" />{dataset.store.name}</p>
+          <p className="store-caption"><Store size={16} aria-hidden="true" />{context.storeName}</p>
         </div>
         <DateControls dataset={dataset} context={context} period={period} pickPeriod={pickPeriod} />
       </div>
-      <WorkspaceControls {...controls} />
+      <WorkspaceControls {...controls} rules={context.rules} />
 
       {(filters.channel || filters.timeSlot || missing) && <div className="scope-strip" aria-label="当前统计条件">
         {filters.channel && <span className="scope-filter">{filters.channel}</span>}
-        {filters.timeSlot && <span className="scope-filter">{timeSlots[filters.timeSlot]}</span>}
+        {filters.timeSlot && <span className="scope-filter">{slotLabel(filters.timeSlot, context.rules)}</span>}
         {missing && <span className="coverage-warning" role="status"><Info size={14} aria-hidden="true" />{missing}</span>}
       </div>}
 
@@ -93,7 +93,7 @@ export default function Dashboard({ summary, headingRef, pickMetric, onAnalyze, 
         <p><Info size={15} aria-hidden="true" />{dataset.source.kind === 'demo' ? '数据来自本地模拟经营记录' : '只统计当前版本中确认完整的日期'}</p>
         <details className="data-method">
           <summary>指标口径 <ChevronDown size={14} aria-hidden="true" /></summary>
-          <p>营业额为有效订单实付金额扣除累计退款，退款归回原支付日。订单量按订单号去重，含支付成功和部分退款订单。客单价为营业额除以订单量，组合订单占比按有效订单计算。</p>
+          <p>{metricKeys.map((key) => `${metricDefinitions[key].label}：${metricDefinitions[key].definition}`).join(' ')}</p>
         </details>
       </div>
     </main>
