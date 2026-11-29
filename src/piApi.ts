@@ -1,7 +1,9 @@
 import type { Call, Report } from './demo';
+import type { SkillTrace, TraceCall } from './analysisTrace';
 import type { GenerationOptions, ModelProtocol, ThinkingLevel } from './modelOptions';
 import type { Context, Dataset } from './orders';
 import { skillArchiveType } from './skillPackage';
+import { attachmentTextLimit, documentFormats, documentSizeLimit, isDocumentFormat } from './attachmentFormats';
 
 export type ModelConfig = GenerationOptions & { endpoint: string; model: string; vision: boolean; protocol: ModelProtocol };
 export type SavedModel = ModelConfig & { id: string; hasKey: boolean };
@@ -10,10 +12,13 @@ export type PiHistory = { author: 'user' | 'assistant'; text: string }[];
 export type Clarification = { id: string; question: string; options: { label: string; value: string }[] };
 export type PiClarification = Clarification & { report?: Report; calls: Call[]; skill?: string };
 export type SkillInfo = { name: string; description: string };
-export type PiAttachment = { name: string; text: string } | { name: string; data: string; mimeType: string };
+export type WorkbookAttachment = { name: string; workbookId: string };
+export type PiAttachment = { name: string; text: string; truncated?: boolean } | { name: string; data: string; mimeType: string } | WorkbookAttachment;
 export type PiStatus = { models: SavedModel[]; skills: SkillInfo[] };
 export type UpdatePi = (action: 'save-model' | 'delete-model' | 'skill' | 'delete-skill', body: object) => Promise<PiStatus>;
-export type PiEvent = { type: 'text'; delta: string } | { type: 'call'; call: Call } | { type: 'done'; report?: Report; clarification?: PiClarification } | { type: 'notice' | 'error'; message: string };
+export type PiEvent = { type: 'text'; delta: string } | { type: 'call'; call: Call } | { type: 'call-start'; call: TraceCall }
+  | { type: 'call-skipped'; id: string } | { type: 'skill'; skill: SkillTrace }
+  | { type: 'done'; report?: Report; clarification?: PiClarification; partial?: boolean } | { type: 'notice' | 'error'; message: string };
 
 const clientKey = 'shop-advisor.pi-client';
 let clientId: string;
@@ -25,12 +30,12 @@ export function getClientId() {
   return clientId;
 }
 
-async function request(action: string, body: object, signal?: AbortSignal) {
-  const archive = action === 'skill' && body instanceof File;
+async function request(action: string, body: object, signal?: AbortSignal, contentType?: string) {
+  const file = body instanceof File;
   const response = await fetch(`${import.meta.env.BASE_URL}api/pi/${action}`, {
     method: 'POST', signal,
-    headers: { 'Content-Type': archive ? skillArchiveType : 'application/json', 'X-Shop-Client': getClientId() },
-    body: archive ? body : JSON.stringify(body),
+    headers: { 'Content-Type': contentType ?? (file && action === 'skill' ? skillArchiveType : 'application/json'), 'X-Shop-Client': getClientId() },
+    body: file ? body : JSON.stringify(body),
   });
   if (!response.headers.get('content-type')?.includes('application/')) throw new Error('本地 Pi 服务未启动。请通过项目的本地服务打开页面。');
   if (!response.ok) throw new Error((await response.json()).message || 'Pi 请求失败。');
@@ -68,9 +73,20 @@ export async function streamPi(body: { id: string; taskId: string; explicit?: bo
 }
 
 const imageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
-export const attachmentAccept = '.txt,.md,.csv,.tsv,.json,.png,.jpg,.jpeg,.webp,.gif';
+export const attachmentAccept = ['.txt,.md,.csv,.tsv,.json,.png,.jpg,.jpeg,.webp,.gif', ...documentFormats.map((format) => `.${format}`)].join(',');
 
 export async function readPiAttachment(file: File): Promise<PiAttachment> {
+  const format = file.name.split('.').at(-1)?.toLowerCase();
+  if (isDocumentFormat(format)) {
+    if (!file.size) throw new Error(`${file.name} 是空文件。`);
+    if (file.size > documentSizeLimit) throw new Error(`${file.name} 超过 10 MB。`);
+    try {
+      const parsed = await request(`attachment?format=${format}`, file, undefined, 'application/octet-stream');
+      return { name: file.name, ...await parsed.json() } as PiAttachment;
+    } catch (error) {
+      throw new Error(`${file.name}：${error instanceof Error ? error.message : '读取文件失败，请重试。'}`);
+    }
+  }
   if (imageTypes.includes(file.type)) {
     if (file.size > 4 * 1024 * 1024) throw new Error(`${file.name} 超过 4 MB。`);
     const data = await new Promise<string>((resolve, reject) => {
@@ -81,7 +97,7 @@ export async function readPiAttachment(file: File): Promise<PiAttachment> {
     });
     return { name: file.name, mimeType: file.type, data };
   }
-  if (!/\.(txt|md|csv|tsv|json)$/i.test(file.name)) throw new Error(`${file.name} 的格式不支持。订单工作簿可使用「导入订单」。`);
-  if (file.size > 64 * 1024) throw new Error(`${file.name} 超过 64 KB。`);
+  if (!/\.(txt|md|csv|tsv|json)$/i.test(file.name)) throw new Error(`${file.name} 的格式不支持。`);
+  if (file.size > attachmentTextLimit) throw new Error(`${file.name} 超过 64 KB。`);
   return { name: file.name, text: await file.text() };
 }

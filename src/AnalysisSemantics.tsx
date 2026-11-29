@@ -20,8 +20,8 @@ export function TaskEventEditor({ task, report, note, close, saved }: {
     }} />;
 }
 
-export function AnalysisSemantics({ task, report, open }: {
-  task: AnalysisTask; report: Report; open: (selection: SemanticSelection) => void;
+export function AnalysisSemantics({ task, report, open, onDraft }: {
+  task: AnalysisTask; report: Report; open: (selection: SemanticSelection) => void; onDraft: (entry: SemanticEntry) => void;
 }) {
   const snapshot = report.semantics;
   const diagnosis: Diagnosis | undefined = task.diagnosis;
@@ -59,13 +59,14 @@ export function AnalysisSemantics({ task, report, open }: {
     </div>
     {saved && <p className="semantic-notice" role="status">已保存待确认草稿。 <button type="button" className="text-button" onClick={() => openEntry(saved)}>查看并确认</button></p>}
     {modelDrafts.map((item) => <p key={item.id} className="semantic-notice">智能体提议保存「{item.title}」。 <button type="button" className="text-button" onClick={() => open({ tab: 'memory', entry: item.id, taskId: task.id })}>查看并确认</button></p>)}
-    {eventEditor && <TaskEventEditor task={task} report={report} close={() => setEventEditor(false)} saved={(entry) => { setSaved(entry); setEventEditor(false); }} />}
+    {eventEditor && <TaskEventEditor task={task} report={report} close={() => setEventEditor(false)} saved={(entry) => { onDraft(entry); setSaved(entry); setEventEditor(false); }} />}
     {draft && <EntryEditor initial={draft} kinds={['event', 'diagnosis', 'fact', 'follow_up']} sealKind={draft.kind === 'diagnosis' || draft.kind === 'action'}
       title={draft.kind === 'diagnosis' ? '记录诊断反馈' : draft.kind === 'action' ? '记录行动效果' : '记录并核实经营信息'} submitLabel="生成待确认草稿" close={() => setDraft(undefined)}
       save={async (input) => {
         const evidence = [`店主补充：${input.description.slice(0, 800)}`, `本次明细：${report.insight.title}。 ${report.insight.body}`];
         if (input.kind === 'action' && diagnosis?.review) evidence.push(diagnosis.review.text);
         const saved = await proposeMemory(input, { contextId: snapshot.id, taskId: task.id, datasetId: report.context.datasetId, title: taskTitle(task), evidence });
+        onDraft(saved);
         setSaved(saved);
         setDraft(undefined);
       }} />}

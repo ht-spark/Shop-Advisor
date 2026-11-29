@@ -12,7 +12,7 @@ try {
   });
   const bundled = outputFiles[0].text.replaceAll(/from "(@earendil-works\/[^"]+|yauzl)"/g, (_, name) => `from "${import.meta.resolve(name)}"`);
   const path = join(directory, 'semantics.test.mjs');
-  await writeFile(path, bundled);
+  await writeFile(path, bundled.replaceAll('import("xlsx")', `import("${import.meta.resolve('xlsx')}")`));
   const run = spawnSync(process.execPath, ['--test', path], { stdio: 'inherit', env: { ...process.env, SHOP_ADVISOR_MODEL_DIR: join(directory, 'models') } });
   if (run.error) throw run.error;
   process.exitCode = run.status ?? 1;

@@ -1,12 +1,14 @@
 import { analyze, demoDataset, type ActionStatus, type Call, type Confirmation, type Report, type reviewAction } from './demo';
 import { dimensions, makeContext, metricKeys, sceneKeys, type Context, type Metric, type Period } from './orders';
 import type { SemanticSnapshot } from './semantics';
-import type { PiClarification } from './piApi';
+import type { PiClarification, WorkbookAttachment } from './piApi';
+import { finishTraceCalls, type AnalysisRound } from './analysisTrace';
 
 export type Message = { author: 'user' | 'assistant'; text: string };
 export type Draft = { prompt: string; metric?: Metric; period?: Period; issue?: SemanticSnapshot['issues'][number] };
 export type Diagnosis = {
   report: Report;
+  roundId?: string;
   engine?: 'pi';
   status?: ActionStatus;
   confirmation?: Confirmation;
@@ -24,7 +26,9 @@ export type AnalysisTask = {
   clarification?: PiClarification;
   diagnosis?: Diagnosis;
   piSession?: { id: string; datasetId: string };
+  workbooks?: WorkbookAttachment[];
   calls?: Call[];
+  rounds?: AnalysisRound[];
   notice?: string;
 };
 
@@ -47,7 +51,11 @@ export function readTasks(): AnalysisTask[] {
     const saved = localStorage.getItem(taskStorageKey);
     if (saved) {
       const tasks = JSON.parse(saved) as AnalysisTask[];
-      return Array.isArray(tasks) ? tasks.filter((task) => task?.id && task.prompt && Array.isArray(task.messages) && task.context?.datasetId) : [];
+      return Array.isArray(tasks) ? tasks.filter((task) => task?.id && task.prompt && Array.isArray(task.messages) && task.context?.datasetId).map((task) => ({
+        ...task, rounds: task.rounds?.map((round): AnalysisRound => round.status === 'running'
+          ? { ...round, status: 'cancelled', notice: '页面已关闭或刷新，本轮执行中断。', calls: finishTraceCalls(round.calls, true) }
+          : round),
+      })) : [];
     }
     const legacy: unknown = JSON.parse(localStorage.getItem('shop-advisor-demo.records.v2') ?? localStorage.getItem('shop-advisor-demo.records.v1') ?? '[]');
     if (!Array.isArray(legacy)) return [];

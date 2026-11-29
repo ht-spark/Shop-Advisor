@@ -298,7 +298,7 @@ export function formatRange(range: DateRange, compact = false) {
   return `${formatDate(range.start, compact)} 至 ${formatDate(range.end, compact)}`;
 }
 
-export function incompleteNotice({ coverage, missingFields }: Summary) {
+export function incompleteNotice({ coverage, missingFields }: Pick<Summary, 'coverage' | 'missingFields'>) {
   return (['current', 'previous'] as const).flatMap((key) => {
     const { covered, total } = coverage[key];
     const fields = missingFields?.[key].map((field) => field === 'channel' ? '渠道' : '支付时分');

@@ -40,7 +40,7 @@ try {
   const desktop = join(source, 'desktop');
   const { name, version, dependencies } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
   const runtimeDependencies = Object.fromEntries(
-    ['@earendil-works/pi-coding-agent', '@earendil-works/pi-schema', 'yauzl'].map((name) => [name, dependencies[name]]),
+    ['@earendil-works/pi-coding-agent', '@earendil-works/pi-schema', 'mammoth', 'unpdf', 'xlsx', 'yauzl'].map((name) => [name, dependencies[name]]),
   );
   await mkdir(desktop, { recursive: true });
   await Promise.all([

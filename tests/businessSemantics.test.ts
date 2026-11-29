@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { createSemantics, SemanticError } from '../businessSemantics';
 import { createPiHandler } from '../piServer';
-import { analyze, demoDataset, describeInsight } from '../src/demo';
+import { analyze, demoDataset, describeInsight, type Report } from '../src/demo';
 import { allFilters, datasetOptions, isComparable, makeContext, queryBreakdown, queryMetrics, type Dataset } from '../src/orders';
 import { matchingMetrics, profileRules, type EntryInput, type SemanticSnapshot } from '../src/semantics';
 import type { PiEvent } from '../src/piApi';
@@ -152,13 +152,66 @@ async function listen(server: Server, t: TestContext) {
   assert.ok(address && typeof address !== 'string');
   return `http://127.0.0.1:${address.port}`;
 }
-function assistantChunks(id: string, content: string | { name: string; args: object }) {
+type ToolRequest = { name: string; args: object };
+
+function assistantChunks(id: string, content: string | ToolRequest | ToolRequest[]) {
   const delta = typeof content === 'string' ? { content }
-    : { tool_calls: [{ index: 0, id: `call_${id}`, type: 'function', function: { name: content.name, arguments: JSON.stringify(content.args) } }] };
+    : { tool_calls: [content].flat().map(({ name, args }, index) => ({
+      index, id: `call_${id}_${index}`, type: 'function', function: { name, arguments: JSON.stringify(args) },
+    })) };
   return [{ delta: { role: 'assistant', ...delta }, finish_reason: null }, { delta: {}, finish_reason: typeof content === 'string' ? 'stop' : 'tool_calls' }]
     .map((choice) => `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 1795870000, model: 'test-local', choices: [{ index: 0, ...choice }] })}\n\n`)
     .join('') + 'data: [DONE]\n\n';
 }
+
+test('Excel 查表期限到达后，以已返回的证据继续生成结论', async (t) => {
+  const root = await testDirectory(t);
+  const { utils, write } = await import('xlsx');
+  const workbook = utils.book_new();
+  utils.book_append_sheet(workbook, utils.aoa_to_sheet([['营业额'], [60], [40]]), '经营汇总');
+  const handler = createPiHandler(undefined, root, undefined, { standard: 120_000, workbookQuery: 1_200, workbookSummary: 3_000 });
+  const host = await listen(createServer((req, res) => { void handler(req, res, () => res.writeHead(404).end()); }), t);
+  const client = randomUUID();
+  const upload = await fetch(host + '/api/pi/attachment?format=xlsx', { method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream', 'X-Shop-Client': client }, body: write(workbook, { type: 'buffer', bookType: 'xlsx' }) });
+  assert.ok(upload.ok, await upload.clone().text());
+  const { workbookId } = await upload.json();
+  let stalled = false;
+  let summaryRequest: { messages: unknown; tools?: unknown[] } | undefined;
+  const model = await listen(createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const payload = JSON.parse(Buffer.concat(chunks).toString());
+    const content = JSON.stringify(payload.messages);
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    if (content.includes('已完成的工作表查询')) {
+      summaryRequest = payload;
+      response.end(assistantChunks(randomUUID(), '营业额合计 100 元。'));
+    } else if (payload.messages.some((message: { role: string }) => message.role === 'tool')) {
+      stalled = true;
+      response.flushHeaders();
+    } else {
+      response.end(assistantChunks(randomUUID(), { name: 'query_workbook', args: { workbookId, sheet: '经营汇总', headerRow: 1, sumColumns: ['A'] } }));
+    }
+  }), t);
+  const post = (path: string, body: object) => fetch(host + path, { method: 'POST', signal: AbortSignal.timeout(8_000),
+    headers: { 'Content-Type': 'application/json', 'X-Shop-Client': client }, body: JSON.stringify(body) });
+  const saved = await post('/api/pi/save-model', { endpoint: model, model: 'test-local', protocol: 'openai-completions' });
+  assert.ok(saved.ok, await saved.clone().text());
+  const { models } = await saved.json();
+  const modelId = models.find((item: { endpoint: string }) => item.endpoint === model).id;
+  const dataset = demoDataset('orders');
+  const response = await post('/api/pi/chat', { id: randomUUID(), taskId: randomUUID(), modelId, dataset,
+    context: makeContext(dataset, 7, 'revenue'), prompt: '请分析上传工作表', attachments: [{ name: '经营.xlsx', workbookId }] });
+  const body = await response.text();
+  const events = body.trim().split('\n').map((line) => JSON.parse(line) as PiEvent);
+  assert.ok(stalled && summaryRequest, body);
+  assert.equal(summaryRequest.tools?.length ?? 0, 0);
+  assert.match(JSON.stringify(summaryRequest.messages), /sums\\?":\[100\]/);
+  assert.equal(events.filter((event) => event.type === 'call' && event.call.status === 'ok').length, 1);
+  assert.equal(events.find((event) => event.type === 'text')?.delta, '营业额合计 100 元。');
+  assert.equal(events.find((event) => event.type === 'done')?.partial, true);
+});
 
 test('看板与 Pi 的汇总一致，启用经验后 Pi 首项实际调用提前查渠道', async (t) => {
   const root = await testDirectory(t);
@@ -168,7 +221,10 @@ test('看板与 Pi 的汇总一致，启用经验后 Pi 首项实际调用提前
     const { messages } = JSON.parse(Buffer.concat(chunks).toString());
     const tools = messages.filter((message: { role: string }) => message.role === 'tool');
     const reply = tools.length === 0 ? { name: 'query_metrics', args: { metric: 'revenue', period: 'dashboard' } }
-      : tools.length === 1 ? { name: 'query_breakdown', args: { dimension: 'time_slot' } }
+      : tools.length === 1 ? [
+        { name: 'query_breakdown', args: { dimension: 'time_slot' } },
+        { name: 'query_breakdown', args: { dimension: 'channel' } },
+      ]
         : '已核对本期订单的变化。';
     response.writeHead(200, { 'Content-Type': 'text/event-stream' });
     response.end(assistantChunks(randomUUID(), reply));
@@ -179,22 +235,23 @@ test('看板与 Pi 的汇总一致，启用经验后 Pi 首项实际调用提前
   const post = (path: string, body: object) => fetch(host + path, { method: 'POST', headers, body: JSON.stringify(body) });
   const modelConfig = await post('/api/pi/save-model', { endpoint: model, model: 'test-local', protocol: 'openai-completions' });
   assert.ok(modelConfig.ok, await modelConfig.clone().text());
-  const { models: [{ id: modelId }] } = await modelConfig.json();
+  const { models } = await modelConfig.json();
+  const modelId = models.find((item: { endpoint: string }) => item.endpoint === model).id;
   const semantic = async (action: string, body: object) => {
     const response = await post(`/api/semantics/${action}`, body);
     const payload = await response.json();
     assert.ok(response.ok, JSON.stringify(payload));
     return payload.value;
   };
-  async function run(dataset: Dataset, context = makeContext(dataset, 7, 'revenue'), prompt = '请分析营业额变化。') {
+  async function run(dataset: Dataset, context = makeContext(dataset, 7, 'revenue'), prompt = '请分析营业额变化。', retry?: Report) {
     const taskId = randomUUID();
-    const response = await post('/api/pi/chat', { id: randomUUID(), taskId, modelId, dataset, context, prompt, explicit: true, attachments: [] });
+    const response = await post('/api/pi/chat', { id: randomUUID(), taskId, modelId, dataset, context, prompt, explicit: true, attachments: [], retry });
     const body = await response.text();
     assert.ok(response.ok, body);
     const events = body.trim().split('\n').map((line) => JSON.parse(line) as PiEvent);
     const done = events.find((event) => event.type === 'done');
     assert.ok(done?.report, body);
-    return { taskId, report: done.report };
+    return { taskId, report: done.report, events };
   }
   const original = demoDataset('orders');
   const selected = makeContext(original, 7, 'revenue', { channel: '外卖', timeSlot: 'afternoon' });
@@ -222,9 +279,33 @@ test('看板与 Pi 的汇总一致，启用经验后 Pi 首项实际调用提前
   assert.deepEqual(after.report.context.filters, before.report.context.filters);
   const first = after.report.calls.find((call) => call.tool === 'query_breakdown');
   assert.equal(first?.input.dimension, 'channel');
+  assert.equal(first?.requested?.dimension, 'time_slot');
+  assert.equal(first?.experience?.id, draft.id);
+  const breakdowns = after.events.flatMap((event) => event.type === 'call' && event.call.tool === 'query_breakdown' ? [event.call] : []);
+  assert.equal(breakdowns.length, 2);
+  assert.equal(new Set(breakdowns.map(({ id }) => id)).size, 2);
+  for (const call of breakdowns) {
+    const started = after.events.findIndex((event) => event.type === 'call-start' && event.call.id === call.id && event.call.status === 'running');
+    const ended = after.events.findIndex((event) => event.type === 'call' && event.call.id === call.id);
+    assert.ok(started !== -1 && ended > started);
+  }
+  assert.equal(breakdowns[1].experience, undefined);
+  assert.equal(breakdowns[1].input.dimension, 'channel');
   assert.equal(first?.input.semanticContextId, after.report.semantics?.id);
   assert.notEqual(after.report.semantics?.id, before.report.semantics?.id);
   const rows = queryBreakdown(dataset, after.report.context, after.report.summary, 'channel');
   assert.deepEqual(rows, [{ label: '门店', current: 238, previous: 330 }, { label: '外卖', current: 168, previous: 168 }]);
   assert.match(describeInsight(after.report.summary, 'channel', rows).title, /门店少了 92 单/);
+
+  const failureDataset = demoDataset('failure');
+  const failure = await run(failureDataset);
+  const failed = failure.report.calls.at(-1);
+  assert.equal(failed?.status, 'error');
+  assert.ok(failed?.id);
+  const retried = await run(failureDataset, failure.report.context, '按原条件重试。', failure.report);
+  const retryEvent = retried.events.find((event) => event.type === 'call' && event.call.retryOf === failed.id);
+  assert.ok(retryEvent?.type === 'call');
+  assert.notEqual(retryEvent.call.id, failed.id);
+  assert.equal(retryEvent.call.status, 'ok');
+  assert.deepEqual(retryEvent.call.input, failed.input);
 });

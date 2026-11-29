@@ -227,7 +227,7 @@ export function App() {
           ) : (
             <Analysis headingRef={headingRef} flow={flow} dataset={dataset} context={context} skills={pi.skills} models={pi.models}
               selectModel={selectModel} thinkingLevel={thinkingLevel} selectThinkingLevel={selectThinkingLevel}
-              updatePi={updatePi} refreshSemantics={refreshSemantics} openSettings={openSettings} onImport={() => setImporting(true)} />
+              updatePi={updatePi} refreshSemantics={refreshSemantics} openSettings={openSettings} />
           )}
         </Suspense>
       )}

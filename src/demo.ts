@@ -43,7 +43,11 @@ export function demoDataset(scene: Scene): Dataset {
 }
 
 export type Call = {
-  tool: 'query_metrics' | 'query_breakdown' | 'review_action' | 'read_skill_file' | 'ask_user' | 'read_business_context' | 'propose_memory';
+  id?: string;
+  requested?: Record<string, unknown>;
+  experience?: SemanticSnapshot['entries'][number]['entry'];
+  retryOf?: string;
+  tool: 'query_metrics' | 'query_breakdown' | 'review_action' | 'read_skill_file' | 'ask_user' | 'read_business_context' | 'propose_memory' | 'query_workbook';
   label: string;
   status: 'ok' | 'missing' | 'error';
   input: Record<string, unknown>;
@@ -120,7 +124,8 @@ export function analyze(dataset: Dataset, context: Context, retry?: Report, sema
   const rows = simulateFailure ? [] : queryBreakdown(dataset, context, summary, dimension);
   const detailStatus = simulateFailure ? 'error' : !rows.length || !isComparable(summary) ? 'missing' : 'ok';
   const detail: Call = {
-    tool: 'query_breakdown', label: '明细查询', status: detailStatus, input: { ...context, dimension },
+    tool: 'query_breakdown', label: '明细查询', status: detailStatus, input: { ...context, dimension, measure: 'orders' },
+    experience: !retry && semantics?.entries.find(({ entry }) => entry.kind === 'diagnosis' && entry.dimension === dimension)?.entry || undefined,
     output: simulateFailure ? { code: 'DEMO_QUERY_TIMEOUT', message: '查询超时，请重试。' } : { rows, available: rows.length > 0, coverage: summary.coverage },
   };
   const semanticCall: Call[] = semantics?.id ? [{ tool: 'read_business_context', label: '读取业务信息', status: 'ok',

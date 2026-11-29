@@ -1,52 +1,24 @@
 import SemanticsWorkspace, { type SemanticSelection } from './SemanticsWorkspace';
 import { AnalysisSemantics, TaskEventEditor } from './AnalysisSemantics';
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { ArrowRight, ArrowUp, CalendarDays, ChevronDown, ClipboardList, FileSearch, FileSpreadsheet, PanelLeft, Paperclip, RotateCcw, Square, Store, Terminal, TriangleAlert, X } from 'lucide-react';
-import { AnalysisHistory, AnalysisMessage } from './AnalysisMessage';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { ArrowRight, ArrowUp, CalendarDays, ChevronDown, ClipboardList, FileSearch, PanelLeft, Paperclip, RotateCcw, Square, Store, Terminal, TriangleAlert, X } from 'lucide-react';
+import { AnalysisMessage } from './AnalysisMessage';
 import { TaskDialog, TaskSidebar, type TaskOperation } from './AnalysisTasksView';
 import { taskTitle } from './analysisTasks';
+import { latestMatching } from './analysisTrace';
+import { AnalysisProcess, showTrace, ToolTrace } from './AnalysisProcess';
 import { ComposerSkills } from './ComposerSkills';
 import { ComposerModels } from './ComposerModels';
 import { ClarificationDialog } from './ClarificationDialog';
 import type { ThinkingLevel } from './modelOptions';
-import { actionFor, actionStatuses, type ActionStatus, type Call } from './demo';
+import { actionFor, actionStatuses, type ActionStatus } from './demo';
 import { formatMetric, formatMinuteRange, formatRange, incompleteNotice, isComparable, metricKeys, metrics, percentChange, slotLabel, type Context, type Dataset } from './orders';
 import type { AnalysisState } from './useAnalysis';
 import { Delta } from './ui';
 import { attachmentAccept, readPiAttachment, type PiAttachment, type SavedModel, type SkillInfo, type UpdatePi } from './piApi';
 
 const starterQuestions = ['最近生意怎么变差了？', '近 7 天的客单价变了吗？'];
-const callStatuses = { ok: '成功', missing: '明细缺失', error: '失败' };
 const compactLayout = '(max-width: 48rem)';
-
-const TraceEntry = memo(function TraceEntry({ call }: { call: Call }) {
-  const [expanded, setExpanded] = useState(false);
-  return (
-    <details className="trace-entry" onToggle={(event) => setExpanded(event.currentTarget.open)}>
-      <summary>
-        <Terminal size={15} aria-hidden="true" />
-        <span>{call.label}</span>
-        <span className={`call-status call-${call.status}`}>{callStatuses[call.status]}</span>
-        <ChevronDown size={14} aria-hidden="true" />
-      </summary>
-      {expanded && <div className="trace-body">
-        <code>{call.tool}</code>
-        <h4>请求参数</h4>
-        <pre tabIndex={0}>{JSON.stringify(call.input, null, 2)}</pre>
-        <h4>返回结果</h4>
-        <pre tabIndex={0}>{JSON.stringify(call.output, null, 2)}</pre>
-      </div>}
-    </details>
-  );
-});
-
-const ToolTrace = memo(function ToolTrace({ calls }: { calls: Call[] }) {
-  return (
-    <div className="trace-list">
-      {calls.map((call, index) => <TraceEntry key={`${call.tool}-${index}`} call={call} />)}
-    </div>
-  );
-});
 
 function ActionView({ flow }: { flow: AnalysisState }) {
   const { active } = flow;
@@ -95,9 +67,17 @@ function ActionView({ flow }: { flow: AnalysisState }) {
 function Evidence({ flow, context, openSemantics }: { flow: AnalysisState; context: Context; openSemantics: (selection: SemanticSelection) => void }) {
   const { active, pending } = flow;
   const report = active?.report;
-  const sourceChanged = report && (context.datasetId !== report.context.datasetId || context.filters.channel !== report.context.filters.channel || context.filters.timeSlot !== report.context.filters.timeSlot);
+  const round = flow.task?.rounds?.find(({ id }) => id === active?.roundId);
+  const liveCalls = flow.task?.rounds?.length ? [] : flow.liveCalls;
+  const sourceChanged = report && (context.datasetId !== report.context.datasetId
+    || context.current.start !== report.context.current.start || context.current.end !== report.context.current.end
+    || JSON.stringify(context.filters) !== JSON.stringify(report.context.filters));
+  const evidenceCall = round && (latestMatching(round.calls, (call) => call.tool === 'query_breakdown')
+    ?? latestMatching(round.calls, (call) => call.tool === 'query_metrics'));
+  const savedCall = evidenceCall ? undefined : latestMatching(report?.calls, (call) => call.tool === 'query_breakdown' || call.tool === 'query_metrics');
+  const evidenceRound = evidenceCall ? round : savedCall?.id ? flow.task?.rounds?.find((item) => item.calls.some(({ id }) => id === savedCall.id)) : undefined;
 
-  if (!report && !flow.liveCalls.length) return null;
+  if (!report && !liveCalls.length) return null;
 
   return (
     <details className="panel evidence-panel" id="diagnosis-result" aria-labelledby="result-heading">
@@ -107,20 +87,22 @@ function Evidence({ flow, context, openSemantics }: { flow: AnalysisState; conte
         {report && <span className="evidence-caption">{report.detailStatus === 'error' ? '明细查询失败' : formatRange(report.context.current, true)}</span>}
         <ChevronDown className="evidence-chevron" size={15} aria-hidden="true" />
       </summary>
-      {flow.liveCalls.length > 0 && <section className="report-section" aria-label="本轮工具调用"><ToolTrace calls={flow.liveCalls} /></section>}
+      {liveCalls.length > 0 && <section className="report-section" aria-label="本轮工具调用"><ToolTrace calls={liveCalls} /></section>}
       {active && report && (
         <>
           <section className="report-section report-overview">
             <p className="report-period"><CalendarDays size={15} aria-hidden="true" />{formatRange(report.context.current)}<span>对比 {formatRange(report.context.previous)}</span></p>
             <p className="report-source">{report.context.sourceLabel}{report.context.filters.channel ? ` / ${report.context.filters.channel}` : ''}{report.context.filters.timeRange ? ` / ${formatMinuteRange(report.context.filters.timeRange)}` : report.context.filters.timeSlot ? ` / ${slotLabel(report.context.filters.timeSlot, report.context.rules)}` : ''}</p>
-            {sourceChanged && (
+            {(sourceChanged || round) && (
               <div className="report-context-change">
-                <span>数据来源或筛选已更改。</span>
-                <button type="button" className="text-button" disabled={pending} onClick={flow.recheck}>用当前条件重查 <ArrowRight size={15} aria-hidden="true" /></button>
+                {sourceChanged && <span>日期、数据来源或筛选已更改。</span>}
+                <button type="button" className="text-button" disabled={pending || Boolean(flow.question)} onClick={flow.recheck}>用当前条件重查 <ArrowRight size={15} aria-hidden="true" /></button>
               </div>
             )}
             <h3>{report.insight.title}</h3>
-            <p>{report.insight.body}</p>
+            <p><strong>数据发现</strong> {report.insight.body}</p>
+            {evidenceRound && <button type="button" className="text-button process-link"
+              onClick={() => showTrace(evidenceRound.id, evidenceCall?.id ?? savedCall?.id)}>查看依据 <ArrowRight size={14} aria-hidden="true" /></button>}
             {report.detailStatus === 'ok' && report.insight.series && report.insight.series.current < report.insight.series.previous && (
               <p className="report-unconfirmed">
                 {active.confirmation === 'stockout' && <><strong>店主已核实</strong> 热销单品曾提前售罄。</>}
@@ -146,11 +128,11 @@ function Evidence({ flow, context, openSemantics }: { flow: AnalysisState; conte
               </div>
             )}
           </section>
-          <section className="report-section" aria-labelledby="trace-heading">
+          {!round && <section className="report-section" aria-labelledby="trace-heading">
             <div className="report-section-title"><Terminal size={18} aria-hidden="true" /><h3 id="trace-heading">查数过程</h3></div>
             <ToolTrace calls={active.review ? [...report.calls, active.review.call] : report.calls} />
-          </section>
-          {flow.task && <AnalysisSemantics task={flow.task} report={report} open={openSemantics} />}
+          </section>}
+          {flow.task && <AnalysisSemantics task={flow.task} report={report} open={openSemantics} onDraft={flow.recordDraft} />}
           <ActionView flow={flow} />
         </>
       )}
@@ -158,9 +140,9 @@ function Evidence({ flow, context, openSemantics }: { flow: AnalysisState; conte
   );
 }
 
-export default function Analysis({ flow, dataset, context, skills, models, selectModel, thinkingLevel, selectThinkingLevel, updatePi, openSettings, onImport, headingRef, refreshSemantics }: {
+export default function Analysis({ flow, dataset, context, skills, models, selectModel, thinkingLevel, selectThinkingLevel, updatePi, openSettings, headingRef, refreshSemantics }: {
   flow: AnalysisState; dataset: Dataset; context: Context; skills: SkillInfo[];
-  models: SavedModel[]; selectModel: (id: string) => void; updatePi: UpdatePi; openSettings: (trigger?: HTMLElement) => void; onImport: () => void;
+  models: SavedModel[]; selectModel: (id: string) => void; updatePi: UpdatePi; openSettings: (trigger?: HTMLElement) => void;
   thinkingLevel?: ThinkingLevel; selectThinkingLevel: (level?: ThinkingLevel) => void;
   refreshSemantics: () => void;
   headingRef: (heading: HTMLHeadingElement | null) => void;
@@ -192,13 +174,24 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
   const { task, messages, liveAnswer, liveCalls, notice, question, pending, analysisDataset } = flow;
   const name = task && taskTitle(task);
   const activeContext = task?.context ?? context;
+  const workbookNames = task?.workbooks?.map(({ name }) => name).join('、');
+  const rounds = task?.rounds;
+  const waitingRound = question && latestMatching(rounds, (round) => round.clarification?.question === question.question && !round.clarification?.answer);
+  const retryCall = !pending && !question && flow.active?.report.detailStatus === 'error'
+    ? latestMatching(flow.active.report.calls, (call) => call.tool === 'query_breakdown' && call.status === 'error') : undefined;
+  const roundsByMessage = new Map<number, NonNullable<typeof rounds>>();
+  for (const round of rounds ?? []) {
+    const index = Math.min(round.messageIndex, messages.length);
+    roundsByMessage.set(index, [...(roundsByMessage.get(index) ?? []), round]);
+  }
+  const openQuestion = useCallback(() => setDismissedQuestion(null), []);
   const selectedSkill = skills.some((item) => item.name === skill) ? skill : '';
 
   useLayoutEffect(() => { following.current = true; }, [task?.id]);
   useLayoutEffect(() => {
     const element = messageList.current;
     if (element && following.current) element.scrollTop = element.scrollHeight;
-  }, [task?.id, messages, liveAnswer, liveCalls, notice, pending, question?.id]);
+  }, [task?.id, messages, liveAnswer, liveCalls, notice, pending, question?.id, rounds]);
 
   useEffect(() => {
     const query = window.matchMedia(compactLayout);
@@ -210,6 +203,13 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
     return () => query.removeEventListener('change', adapt);
   }, []);
 
+  function renderRounds(index: number) {
+    if (!task) return null;
+    return roundsByMessage.get(index)?.map((round) => <AnalysisProcess key={round.id} round={round} taskId={task.id}
+      openSemantics={openSemantics} clarify={round === waitingRound && !pending ? openQuestion : undefined}
+      clarifyRef={round === waitingRound ? clarifyButton : undefined} retry={retryCall ? flow.retry : undefined} retryId={retryCall?.id} />);
+  }
+
   function closeSidebar() {
     setSidebarVisible(false);
     window.requestAnimationFrame(() => sidebarToggle.current?.focus());
@@ -220,10 +220,10 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
     window.requestAnimationFrame(() => newTaskButton.current?.focus());
   }
 
-  function openSemantics(selection: SemanticSelection = {}) {
+  const openSemantics = useCallback((selection: SemanticSelection = {}) => {
     setSemantics(selection);
     if (compact) setSidebarVisible(false);
-  }
+  }, [compact]);
 
   function closeSemantics() {
     setSemantics(undefined);
@@ -299,9 +299,10 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
     if (files.length + attachments.length > 3) { setAttachmentError('每条消息最多添加 3 个附件。'); return; }
     setReading(true);
     setAttachmentError('');
-    try { const added = await Promise.all(files.map(readPiAttachment)); setAttachments((current) => [...current, ...added]); }
-    catch (error) { setAttachmentError((error as Error).message); }
-    finally { setReading(false); }
+    const results = await Promise.allSettled(files.map(readPiAttachment));
+    setAttachments((current) => [...current, ...results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])]);
+    setAttachmentError(results.flatMap((result) => result.status === 'rejected' ? [String(result.reason?.message ?? result.reason)] : []).join(' '));
+    setReading(false);
   }
 
   const composer = (
@@ -318,20 +319,20 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
         {attachments.length > 0 && <ul className="composer-attachments" aria-label="待发送附件">
           {attachments.map((file, index) => (
             <li key={`${file.name}-${index}`}>
-              <span title={file.name}>{file.name}</span>
+              <span title={file.name}>{file.name}{'truncated' in file && file.truncated ? '（内容已截取）' : ''}</span>
               <button type="button" className="button button-icon" aria-label={`移除 ${file.name}`} onClick={() => setAttachments((current) => current.filter((_, i) => i !== index))}>
                 <X size={14} aria-hidden="true" />
               </button>
             </li>
           ))}
         </ul>}
+        {reading && <p className="form-caption" role="status">正在读取附件…</p>}
         {attachmentError && <p className="form-error" role="alert">{attachmentError}</p>}
         <div className="composer-footer">
           <div className="composer-tools">
-            <button type="button" className="text-button button-icon" disabled={pending || reading || Boolean(question)} aria-label="添加对话附件" title="添加对话附件" onClick={(event) => flow.model ? filePicker.current?.click() : openSettings(event.currentTarget)}><Paperclip size={17} aria-hidden="true" /></button>
+            <button type="button" className="text-button button-icon" disabled={pending || reading || Boolean(question)} aria-label="上传文件" title="上传文件" onClick={() => filePicker.current?.click()}><Paperclip size={17} aria-hidden="true" /></button>
             <ComposerSkills skills={skills} selected={selectedSkill} onSelect={setSkill} updatePi={updatePi}
               disabled={Object.values(flow.activities).some((activity) => activity.engine === 'pi')} modelEnabled={Boolean(flow.model)} />
-            <button type="button" className="text-button button-icon" disabled={pending} aria-label="导入订单" title="导入订单" onClick={onImport}><FileSpreadsheet size={17} aria-hidden="true" /></button>
           </div>
           <div className="composer-submit">
             <ComposerModels models={models} model={flow.model} onSelect={(id) => { selectModel(id); setAttachmentError(''); }}
@@ -381,19 +382,23 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
               following.current = list.scrollHeight - list.clientHeight - list.scrollTop <= 48;
             }}>
               <div className="chat-measure chat-history">
-                <p className="analysis-context"><Store size={15} aria-hidden="true" /><span>{activeContext.storeName}</span><span>{formatRange(activeContext.current, true)}</span></p>
+                <p className="analysis-context">{workbookNames ? <><Paperclip size={15} aria-hidden="true" /><span title={workbookNames}>上传的 Excel · {workbookNames}</span></>
+                  : <><Store size={15} aria-hidden="true" /><span>{activeContext.storeName}</span><span>{formatRange(activeContext.current, true)}</span></>}</p>
                 <div className="message-list" role="log" aria-label="经营对话记录">
-                  <AnalysisHistory key={task.id} messages={messages} />
+                  {messages.map((message, index) => <Fragment key={`${task.id}-${index}`}>
+                    {renderRounds(index)}
+                    <AnalysisMessage {...message} />
+                  </Fragment>)}
+                  {renderRounds(messages.length)}
                   {liveAnswer && <AnalysisMessage author="assistant" text={liveAnswer} live />}
                 </div>
-                {question && !pending && <div className="clarification-waiting">
+                {question && !pending && !waitingRound && <div className="clarification-waiting">
                   <p role="status">等待补充信息</p>
                   <button type="button" className="button button-outline" ref={clarifyButton} onClick={() => setDismissedQuestion(null)}>补充信息</button>
                 </div>}
-                {pending && <p className="analysis-loading" role="status">{flow.generating ? '模型正在分析…' : '正在查数…'}</p>}
                 {task.memoryNote && task.diagnosis?.report.semantics?.id && <button type="button" className="button button-outline" onClick={() => setReviewEvent(true)}>补充事件详情</button>}
                 {notice && <p className="form-error analysis-notice" role="status">{notice}</p>}
-                <Evidence key={task.id} flow={flow} context={context} openSemantics={openSemantics} />
+                {!workbookNames && <Evidence key={task.id} flow={flow} context={context} openSemantics={openSemantics} />}
               </div>
             </div>
             <div className="analysis-compose-dock"><div className="composer-measure">{composer}</div></div>
@@ -409,6 +414,7 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
         close={() => setReviewEvent(false)} saved={(entry) => {
           setReviewEvent(false);
           flow.clearMemoryNote(task.id);
+          flow.recordDraft(entry);
           openSemantics({ tab: 'memory', entry: entry.id, taskId: task.id });
         }} />}
       {operation && targetTask && <TaskDialog task={targetTask} action={operation.action} running={Boolean(flow.activities[targetTask.id])} cancel={closeTaskDialog} confirm={confirmTaskOperation} />}

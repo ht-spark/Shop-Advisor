@@ -57,7 +57,3 @@ export const AnalysisMessage = memo(function AnalysisMessage({ author, text, liv
     </div>
   );
 });
-
-export const AnalysisHistory = memo(function AnalysisHistory({ messages }: { messages: Message[] }) {
-  return messages.map((message, index) => <AnalysisMessage key={index} {...message} />);
-});
