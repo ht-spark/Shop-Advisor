@@ -9,9 +9,9 @@ import type { SemanticStore } from './semantics';
 const steps = ['选择文件', '匹配字段', '校验预览', '确认启用'];
 const localTime = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short' });
 type OrderFile = Awaited<ReturnType<typeof readOrderFile>>;
-type Props = { datasets: Dataset[]; onClose: () => void; onActivate: (dataset: Dataset) => void; onSave: (dataset: Dataset) => Promise<void> };
+type Props = { datasets: Dataset[]; targetName: string; onClose: () => void; onActivate: (dataset: Dataset) => void; onSave: (dataset: Dataset) => Promise<void> };
 
-export default function ImportOrders({ datasets, onClose, onActivate, onSave }: Props) {
+export default function ImportOrders({ datasets, targetName, onClose, onActivate, onSave }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const stageHeading = useRef<HTMLHeadingElement>(null);
@@ -76,9 +76,15 @@ export default function ImportOrders({ datasets, onClose, onActivate, onSave }: 
   }
 
   async function activatePrior(item: Dataset) {
-    if (item.source.kind !== 'import' || !item.source.normalizationVersion) { onActivate(item); return; }
-    try { await bindDataset(item, item.store.id); onActivate(item); }
-    catch (error) { setError(error instanceof Error ? error.message : '无法绑定门店。'); }
+    if (saving) return;
+    setSaving(true);
+    try {
+      if (item.source.kind === 'import' && item.source.normalizationVersion) await bindDataset(item, item.store.id);
+      onActivate(item);
+    } catch (error) {
+      setError(error instanceof Error ? error.message : '无法启用订单版本。');
+      setSaving(false);
+    }
   }
 
   function selectSheet(nextFile: OrderFile, name: string) {
@@ -156,7 +162,7 @@ export default function ImportOrders({ datasets, onClose, onActivate, onSave }: 
   return (
     <dialog ref={dialog} className="import-dialog" aria-labelledby="import-heading" onCancel={(event) => { event.preventDefault(); if (!saving) onClose(); }}>
       <header className="import-heading">
-        <div><h2 id="import-heading">导入订单</h2><p>.xlsx 或 .csv，每行一笔订单</p></div>
+        <div><h2 id="import-heading">导入订单</h2><p>导入到「{targetName}」，支持 .xlsx 和 .csv，每行一笔订单</p></div>
         <button type="button" className="button button-icon" aria-label="关闭导入" disabled={saving} onClick={onClose}><X size={20} aria-hidden="true" /></button>
       </header>
       <ol className="import-steps" aria-label="导入进度">{steps.map((label, index) => <li key={label} aria-current={step === index ? 'step' : undefined} data-complete={index < step}><span>{index < step ? <Check size={13} aria-hidden="true" /> : index + 1}</span>{label}</li>)}</ol>
@@ -249,8 +255,8 @@ export default function ImportOrders({ datasets, onClose, onActivate, onSave }: 
       </div>
       <footer className="import-actions">
         {step > 0 ? <button type="button" className="button button-outline" disabled={saving} onClick={() => { setError(''); setStep(step - 1); }}>上一步</button>
-          : <button type="button" className="button button-outline" onClick={onClose}>取消</button>}
-        {step === 0 && prior ? <><button type="button" className="text-button" disabled={!sheet || busy} onClick={next}>按新条件导入</button><button type="button" className="button button-primary" onClick={() => void activatePrior(prior)}>使用已有版本 <ArrowRight size={15} aria-hidden="true" /></button></>
+          : <button type="button" className="button button-outline" disabled={saving} onClick={onClose}>取消</button>}
+        {step === 0 && prior ? <><button type="button" className="text-button" disabled={!sheet || busy || saving} onClick={next}>按新条件导入</button><button type="button" className="button button-primary" disabled={saving} onClick={() => void activatePrior(prior)}>使用已有版本 <ArrowRight size={15} aria-hidden="true" /></button></>
           : step < 3 ? <button type="button" className="button button-primary" disabled={busy || (step === 0 && !sheet) || (step === 1 && Boolean(mapped)) || (step === 2 && Boolean(validation?.issues.length))} onClick={next}>{step === 1 ? '校验订单' : '下一步'} <ArrowRight size={15} aria-hidden="true" /></button>
             : <button type="button" className="button button-primary" disabled={!candidate || saving} onClick={() => void confirm()}>{saving ? '正在保存' : '保存并启用'} <ArrowRight size={15} aria-hidden="true" /></button>}
       </footer>

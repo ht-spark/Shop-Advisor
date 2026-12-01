@@ -82,3 +82,39 @@
 :root[data-app-font='system'] { --font-body: var(--font-system); }
 :root[data-app-font='serif'] { --font-body: var(--font-serif); }
 :root[data-app-size='large'] { font-size: 112.5%; }
+
+[data-board-theme='lake'] {
+  --color-paper-raised: #fafdff;
+  --color-paper-2: #e5eef5;
+  --color-paper-selected: #edf6fd;
+  --color-selected-rule: #93b1cb;
+  --color-rule: #cddbe7;
+  --color-focus: #285e87;
+  --color-chart-line: #256794;
+  --color-chart-previous: #65768b;
+  --color-chart-grid: #dae6f0;
+}
+
+[data-board-theme='pine'] {
+  --color-paper-raised: #fbfdf9;
+  --color-paper-2: #e7efe5;
+  --color-paper-selected: #edf5e9;
+  --color-selected-rule: #a2bba1;
+  --color-rule: #cfdccc;
+  --color-focus: #2c654d;
+  --color-chart-line: #2d7059;
+  --color-chart-previous: #82724f;
+  --color-chart-grid: #dee8da;
+}
+
+[data-board-theme='plum'] {
+  --color-paper-raised: #fefbff;
+  --color-paper-2: #eee7f4;
+  --color-paper-selected: #f5edf9;
+  --color-selected-rule: #bba1ca;
+  --color-rule: #e0d1e8;
+  --color-focus: #6e4484;
+  --color-chart-line: #76488d;
+  --color-chart-previous: #5c7271;
+  --color-chart-grid: #eadeef;
+}

@@ -3,12 +3,14 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type
 import { AppSettings, usePreferences } from './AppSettings';
 import { demoDataset, selectDimension } from './demo';
 import { loadDatasets, saveDataset } from './datasetStorage';
-import { allFilters, canonicalChannel, datasetOptions, metricVersion, dimensionKeys, isDate, makeContext, metricKeys, queryMetrics, sceneKeys, timeSlots, type Dataset, type Dimension, type Filters, type Metric, type Period, type Scene, type TimeSlot } from './orders';
+import { allFilters, canonicalChannel, datasetOptions, metricVersion, dimensionKeys, isDate, makeContext, metricKeys, queryMetrics, sceneKeys, timeSlots, type Context, type Dataset, type Dimension, type Filters, type Metric, type Period, type Scene, type TimeSlot } from './orders';
 import { profileRules, type SemanticWorkspace } from './semantics';
 import { bindDataset, getWorkspace, scopeFor } from './semanticsApi';
 import { useAnalysis } from './useAnalysis';
 import { piStatus, type PiStatus, type UpdatePi } from './piApi';
 import { isThinkingLevel, supportsThinkingLevel, type ThinkingLevel } from './modelOptions';
+import { boardLibraryKey, defaultBoard, linkBoardDataset, readBoardLibrary, type BoardLibrary, type SavedBoard } from './boardLibrary';
+import { planPeriod, type DashboardPlan } from './dashboardPlan';
 
 const ImportOrders = lazy(() => import('./ImportOrders'));
 const Analysis = lazy(() => import('./Analysis'));
@@ -17,7 +19,7 @@ const selectableScenes = sceneKeys;
 const modelPreference = 'shop-advisor.selected-model';
 const thinkingPreference = 'shop-advisor.thinking-levels';
 type View = 'dashboard' | 'analysis';
-type Location = { view: View; scene: Scene; dataset: string; period: Period; filters: Filters; metric: Metric; dimension?: Dimension };
+type Location = { view: View; scene: Scene; dataset: string; board: string; period: Period; filters: Filters; metric: Metric; dimension?: Dimension };
 
 function readLocation(): Location {
   const params = new URLSearchParams(window.location.search);
@@ -27,6 +29,7 @@ function readLocation(): Location {
     view: params.get('view') === 'analysis' ? 'analysis' : 'dashboard',
     scene: selectableScenes.find((key) => key === params.get('scene')) ?? 'orders',
     dataset: params.get('dataset') ?? '',
+    board: params.get('board') || defaultBoard,
     period: isDate(start) && isDate(end) && start <= end ? { start, end } : params.get('days') === '14' ? 14 : 7,
     filters: { channel: params.get('channel') ?? '', timeSlot: Object.keys(timeSlots).find((slot) => slot === params.get('time')) as TimeSlot | undefined ?? '' },
     metric: metricKeys.find((key) => key === params.get('metric')) ?? 'revenue',
@@ -39,6 +42,7 @@ function hrefFor(location: Location) {
   if (location.view === 'analysis') params.set('view', 'analysis');
   if (location.scene !== 'orders') params.set('scene', location.scene);
   if (location.dataset) params.set('dataset', location.dataset);
+  if (location.board !== defaultBoard) params.set('board', location.board);
   if (location.period === 14) params.set('days', '14');
   if (typeof location.period !== 'number') { params.set('from', location.period.start); params.set('to', location.period.end); }
   if (location.filters.channel) params.set('channel', location.filters.channel);
@@ -50,6 +54,11 @@ function hrefFor(location: Location) {
 
 function sortImports(items: Dataset[]) {
   return items.sort((a, b) => (b.source.kind === 'import' ? b.source.importedAt : '').localeCompare(a.source.kind === 'import' ? a.source.importedAt : ''));
+}
+
+function boardLocation(board: string, plan?: DashboardPlan): Partial<Location> {
+  return { board, dataset: '', period: plan ? planPeriod(plan, 7) : 7,
+    filters: { channel: plan?.channel ?? '', timeSlot: plan?.timeSlot ?? '' }, dimension: undefined };
 }
 
 function readThinkingLevels(): Record<string, ThinkingLevel> {
@@ -64,9 +73,11 @@ export function App() {
   const [semanticsRevision, setSemanticsRevision] = useState(0);
   const [location, setLocation] = useState(readLocation);
   const [imports, setImports] = useState<Dataset[]>([]);
+  const [library, setLibrary] = useState<BoardLibrary>({ boards: [] });
   const [loading, setLoading] = useState(true);
   const [storageError, setStorageError] = useState(false);
-  const [importing, setImporting] = useState(false);
+  const [importing, setImporting] = useState<string>();
+  const importTrigger = useRef<HTMLElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [pi, setPi] = useState<PiStatus>({ models: [], skills: [] });
   const [modelId, setModelId] = useState<string | null>(() => {
@@ -82,14 +93,19 @@ export function App() {
   }, []);
   const settings = usePreferences();
   const { view, scene, metric } = location;
-  const imported = imports.find((item) => item.id === location.dataset);
-  const dataset = imported ?? demoDataset(scene);
+  const activeBoard = library.boards.find(({ id }) => id === location.board);
+  const activeBoardId = activeBoard?.id ?? defaultBoard;
+  const presetDatasetId = location.dataset || library.presetDatasetId;
+  const requestedDatasetId = activeBoard ? activeBoard.datasetId : presetDatasetId;
+  const imported = imports.find((item) => item.id === requestedDatasetId);
+  const missingDataset = Boolean(requestedDatasetId && !imported);
+  const dataset = imported ?? demoDataset(activeBoard ? 'orders' : scene);
   const workspace = semantics?.datasetId === dataset.id ? semantics.workspace : undefined;
   const period = typeof location.period === 'number' || (location.period.start >= dataset.range.start && location.period.end <= dataset.range.end) ? location.period : 7;
-  const rules = useMemo(() => profileRules(workspace?.entries ?? [], makeContext(dataset, period, metric).current), [workspace, dataset, period, metric]);
+  const rulesFor = useCallback((range: Period) => profileRules(workspace?.entries ?? [], makeContext(dataset, range, metric).current), [workspace, dataset, metric]);
+  const rules = useMemo(() => rulesFor(period), [rulesFor, period]);
   const base = useMemo(() => ({ ...makeContext(dataset, period, metric), rules }), [dataset, period, metric, rules]);
   const options = useMemo(() => datasetOptions(dataset, base), [dataset, base]);
-  const { channels, slots } = options;
   const filters = useMemo<Filters>(() => ({
     ...location.filters, channel: canonicalChannel(location.filters.channel, rules) ?? '',
   }), [rules, location.filters]);
@@ -138,9 +154,30 @@ export function App() {
 
   useEffect(() => {
     let mounted = true;
-    loadDatasets().then((saved) => { if (mounted) setImports(sortImports(saved)); })
-      .catch(() => { if (mounted) setStorageError(true); })
-      .finally(() => { if (mounted) setLoading(false); });
+    loadDatasets().catch(() => {
+      if (mounted) setStorageError(true);
+      return [];
+    }).then((saved) => {
+      if (!mounted) return;
+      const sorted = sortImports(saved);
+      setImports(sorted);
+      try {
+        const current = readLocation();
+        const { legacyActive, ...savedLibrary } = readBoardLibrary(localStorage, sorted, current.dataset, demoDataset(current.scene).store.id);
+        setLibrary(savedLibrary);
+        if (localStorage.getItem(boardLibraryKey) === null && (savedLibrary.boards.length || savedLibrary.presetDatasetId)) {
+          localStorage.setItem(boardLibraryKey, JSON.stringify(savedLibrary));
+        }
+        const restored = !new URLSearchParams(window.location.search).has('board') && savedLibrary.boards.find(({ id }) => id === legacyActive);
+        if (restored) {
+          const next = { ...current, board: restored.id, dataset: '' };
+          window.history.replaceState(null, '', hrefFor(next));
+          setLocation(next);
+        }
+      }
+      catch { setStorageError(true); }
+      setLoading(false);
+    });
     return () => { mounted = false; };
   }, []);
 
@@ -167,9 +204,48 @@ export function App() {
     update({ view: destination });
   }
 
-  function fromDashboard(key: Metric) {
-    flow.begin(key);
-    update({ view: 'analysis', metric: key });
+  function fromDashboard(context: Context) {
+    flow.begin(context.metric, undefined, context);
+    update({ view: 'analysis', metric: context.metric });
+  }
+
+  function persistLibrary(next: BoardLibrary) {
+    try { localStorage.setItem(boardLibraryKey, JSON.stringify(next)); }
+    catch { throw new Error('无法保存看板，请检查本机存储空间。'); }
+    setLibrary(next);
+  }
+
+  function selectBoard(boardId: string, plan = library.boards.find(({ id }) => id === boardId)?.plan) {
+    update({ ...boardLocation(boardId, plan), dataset: boardId === defaultBoard ? presetDatasetId ?? '' : location.dataset });
+  }
+
+  function createBoard(name: string, preset?: DashboardPlan) {
+    const board: SavedBoard = { id: crypto.randomUUID(), name, plan: preset && { ...preset, title: name },
+      datasetId: preset ? presetDatasetId : undefined };
+    persistLibrary({ ...library, presetDatasetId, boards: [...library.boards, board] });
+    selectBoard(board.id, board.plan);
+    return board.id;
+  }
+
+  function saveBoard(id: string, plan: DashboardPlan) {
+    if (!library.boards.some((board) => board.id === id)) throw new Error('找不到要保存的看板。');
+    persistLibrary({ ...library, boards: library.boards.map((board) => board.id === id ? { ...board, plan } : board) });
+    selectBoard(id, plan);
+  }
+
+  function deleteBoard(id: string) {
+    persistLibrary({ ...library, boards: library.boards.filter((board) => board.id !== id) });
+    if (location.board === id) selectBoard(defaultBoard);
+  }
+
+  function openImport(boardId: string, trigger: HTMLElement) {
+    importTrigger.current = trigger;
+    setImporting(boardId);
+  }
+
+  function closeImport() {
+    setImporting(undefined);
+    requestAnimationFrame(() => importTrigger.current?.focus({ preventScroll: true }));
   }
 
   async function finishImport(item: Dataset) {
@@ -181,8 +257,14 @@ export function App() {
   }
 
   function activateImport(item: Dataset) {
-    setImporting(false);
-    update({ view: 'dashboard', dataset: item.id, period: 7, filters: allFilters, dimension: undefined });
+    if (!importing) return;
+    const next = linkBoardDataset(library, importing, item.id);
+    persistLibrary(next);
+    if (importing === activeBoardId && (requestedDatasetId !== item.id || location.dataset)) {
+      update({ dataset: importing === defaultBoard ? '' : location.dataset, period: requestedDatasetId === item.id ? period : 7,
+        filters: requestedDatasetId === item.id ? filters : allFilters, dimension: undefined });
+    } else if (importing === defaultBoard && location.dataset) update({ dataset: '' });
+    closeImport();
   }
 
   function openSettings(trigger?: HTMLElement) {
@@ -195,7 +277,7 @@ export function App() {
     window.requestAnimationFrame(() => settingsTrigger.current?.focus({ preventScroll: true }));
   }
 
-  const blocked = Boolean(location.dataset && !imported);
+  const blocked = loading || (view === 'analysis' && missingDataset);
 
   return (
     <>
@@ -216,14 +298,18 @@ export function App() {
       {blocked ? (
         <main id="workspace" className="workspace source-unavailable">
           <h1 id="page-title" tabIndex={-1} ref={headingRef}>{loading ? '正在加载本机订单' : '找不到该数据版本'}</h1>
-          {!loading && <><p>{storageError ? '浏览器暂时无法读取本机存储。' : '该版本可能保存在另一台设备或另一个浏览器中。'}</p><button className="button button-outline" type="button" onClick={() => update({ dataset: '', period: 7, filters: allFilters, dimension: undefined })}>打开演示数据</button></>}
+          {!loading && <><p>{storageError ? '浏览器暂时无法读取本机存储。' : '该版本可能保存在另一台设备或另一个浏览器中。'}</p><button className="button button-outline" type="button" onClick={() => update({ view: 'dashboard' })}>回到看经营</button></>}
         </main>
       ) : (
         <Suspense fallback={<main id="workspace" className="workspace" role="status">{view === 'dashboard' ? '正在打开经营看板…' : '正在打开分析…'}</main>}>
           {view === 'dashboard' ? (
-            <Dashboard headingRef={headingRef} dataset={dataset} onImport={() => setImporting(true)} context={context} summary={summary} dimension={dimension} available={options.dimensions} pickDimension={(dimension) => update({ dimension })}
-              period={period} filters={filters} channelOptions={channels} timeOptions={slots} pickPeriod={(period) => update({ period })} pickFilters={(filters) => update({ filters })}
-              pickScene={(scene) => update({ scene, dataset: '', filters: allFilters, dimension: undefined })} pickMetric={(metric) => update({ metric })} onAnalyze={fromDashboard} />
+            <Dashboard headingRef={headingRef} dataset={dataset} onImport={openImport} context={context} summary={summary} dimension={dimension} available={options.dimensions} pickDimension={(dimension) => update({ dimension })}
+              period={period} pickPeriod={(period) => update({ period })}
+              pickMetric={(metric) => update({ metric })} onAnalyze={fromDashboard}
+              composerModels={{ models: pi.models, model, onSelect: selectModel, thinkingLevel, selectThinkingLevel, openSettings }}
+              rulesFor={rulesFor} boards={library.boards} activeBoard={activeBoard} imports={imports} presetDatasetId={presetDatasetId}
+              missingDataset={missingDataset} storageError={storageError}
+              onSelect={selectBoard} onCreate={createBoard} onDelete={deleteBoard} onSave={saveBoard} />
           ) : (
             <Analysis headingRef={headingRef} flow={flow} dataset={dataset} context={context} skills={pi.skills} models={pi.models}
               selectModel={selectModel} thinkingLevel={thinkingLevel} selectThinkingLevel={selectThinkingLevel}
@@ -232,7 +318,8 @@ export function App() {
         </Suspense>
       )}
       {settingsOpen && <AppSettings {...settings} models={pi.models} selectedModel={model?.id} updatePi={updatePi} onClose={closeSettings} />}
-      {importing && <Suspense fallback={null}><ImportOrders datasets={imports} onClose={() => setImporting(false)} onActivate={activateImport} onSave={finishImport} /></Suspense>}
+      {importing && <Suspense fallback={null}><ImportOrders datasets={imports} targetName={library.boards.find(({ id }) => id === importing)?.name ?? '默认预设'}
+        onClose={closeImport} onActivate={activateImport} onSave={finishImport} /></Suspense>}
     </>
   );
 }

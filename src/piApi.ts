@@ -3,7 +3,9 @@ import type { SkillTrace, TraceCall } from './analysisTrace';
 import type { GenerationOptions, ModelProtocol, ThinkingLevel } from './modelOptions';
 import type { Context, Dataset } from './orders';
 import { skillArchiveType } from './skillPackage';
-import { attachmentTextLimit, documentFormats, documentSizeLimit, isDocumentFormat } from './attachmentFormats';
+import { attachmentTextLimit, dashboardAttachmentFormats, documentFormats, documentSizeLimit, isDocumentFormat } from './attachmentFormats';
+import type { DashboardCatalog, DashboardPlan } from './dashboardPlan';
+import { analysisMessageText } from './analysisCopy';
 
 export type ModelConfig = GenerationOptions & { endpoint: string; model: string; vision: boolean; protocol: ModelProtocol };
 export type SavedModel = ModelConfig & { id: string; hasKey: boolean };
@@ -13,12 +15,20 @@ export type Clarification = { id: string; question: string; options: { label: st
 export type PiClarification = Clarification & { report?: Report; calls: Call[]; skill?: string };
 export type SkillInfo = { name: string; description: string };
 export type WorkbookAttachment = { name: string; workbookId: string };
-export type PiAttachment = { name: string; text: string; truncated?: boolean } | { name: string; data: string; mimeType: string } | WorkbookAttachment;
+export type DashboardAttachment = { name: string; text: string; truncated?: boolean } | WorkbookAttachment;
+export type PiAttachment = DashboardAttachment | { name: string; data: string; mimeType: string };
 export type PiStatus = { models: SavedModel[]; skills: SkillInfo[] };
 export type UpdatePi = (action: 'save-model' | 'delete-model' | 'skill' | 'delete-skill', body: object) => Promise<PiStatus>;
 export type PiEvent = { type: 'text'; delta: string } | { type: 'call'; call: Call } | { type: 'call-start'; call: TraceCall }
   | { type: 'call-skipped'; id: string } | { type: 'skill'; skill: SkillTrace }
   | { type: 'done'; report?: Report; clarification?: PiClarification; partial?: boolean } | { type: 'notice' | 'error'; message: string };
+export type DashboardRequest = {
+  id: string; modelId: string; thinkingLevel?: ThinkingLevel; history: PiHistory; prompt: string;
+  catalog: DashboardCatalog; context: Pick<Context, 'storeName' | 'current' | 'filters'>;
+  preset: DashboardPlan; draft?: DashboardPlan; attachments?: DashboardAttachment[];
+};
+export type DashboardEvent = { type: 'progress'; stage: 'planning' | 'reading' | 'validating' } | { type: 'text'; delta: string }
+  | { type: 'done'; plan?: DashboardPlan; summary?: string } | { type: 'error'; message: string };
 
 const clientKey = 'shop-advisor.pi-client';
 let clientId: string;
@@ -37,8 +47,11 @@ async function request(action: string, body: object, signal?: AbortSignal, conte
     headers: { 'Content-Type': contentType ?? (file && action === 'skill' ? skillArchiveType : 'application/json'), 'X-Shop-Client': getClientId() },
     body: file ? body : JSON.stringify(body),
   });
-  if (!response.headers.get('content-type')?.includes('application/')) throw new Error('本地 Pi 服务未启动。请通过项目的本地服务打开页面。');
-  if (!response.ok) throw new Error((await response.json()).message || 'Pi 请求失败。');
+  if (!response.headers.get('content-type')?.includes('application/')) throw new Error('暂时无法连接分析服务。请重新打开小店参谋后重试。');
+  if (!response.ok) {
+    const failure = await response.json().catch(() => undefined);
+    throw new Error(typeof failure?.message === 'string' && failure.message ? analysisMessageText(failure.message) : '请求失败，请重试。');
+  }
   return response;
 }
 
@@ -46,10 +59,18 @@ export async function piStatus(action = 'status', body: object = {}): Promise<Pi
   return (await request(action, body)).json();
 }
 
-export async function streamPi(body: { id: string; taskId: string; explicit?: boolean; modelId: string; thinkingLevel?: ThinkingLevel; history: PiHistory; prompt: string; dataset: Dataset; context: Context; attachments: PiAttachment[]; skill?: string; retry?: Report; resume?: PiClarification }, onEvent: (event: PiEvent) => void, signal: AbortSignal) {
-  const response = await request('chat', body, signal);
+export function streamPi(body: { id: string; taskId: string; explicit?: boolean; modelId: string; thinkingLevel?: ThinkingLevel; history: PiHistory; prompt: string; dataset: Dataset; context: Context; attachments: PiAttachment[]; skill?: string; retry?: Report; resume?: PiClarification }, onEvent: (event: PiEvent) => void, signal: AbortSignal) {
+  return streamEvents('chat', body, onEvent, signal);
+}
+
+export function streamDashboard(body: DashboardRequest, onEvent: (event: DashboardEvent) => void, signal: AbortSignal) {
+  return streamEvents('dashboard', body, onEvent, signal);
+}
+
+async function streamEvents<Event extends PiEvent | DashboardEvent>(action: string, body: object, onEvent: (event: Event) => void, signal: AbortSignal) {
+  const response = await request(action, body, signal);
   const reader = response.body?.pipeThrough(new TextDecoderStream()).getReader();
-  if (!reader) throw new Error('Pi 没有返回对话内容。');
+  if (!reader) throw new Error('助手暂未返回内容，请重试。');
   let buffer = '';
   let finished = false;
   try {
@@ -60,13 +81,14 @@ export async function streamPi(body: { id: string; taskId: string; explicit?: bo
       buffer = lines.pop() ?? '';
       for (const line of lines) {
         if (!line) continue;
-        const event: PiEvent = JSON.parse(line);
-        if (event.type === 'error') throw new Error(event.message);
+        const event: Event = JSON.parse(line);
+        if (event.type === 'error') throw new Error(analysisMessageText(event.message));
+        if (event.type === 'notice') event.message = analysisMessageText(event.message);
         if (event.type === 'done') finished = true;
         onEvent(event);
       }
     }
-    if (!finished) throw new Error('Pi 连接提前结束。');
+    if (!finished) throw new Error('与分析服务的连接已中断，请重试。');
   } finally {
     await reader.cancel().catch(() => {});
   }
@@ -74,6 +96,17 @@ export async function streamPi(body: { id: string; taskId: string; explicit?: bo
 
 const imageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 export const attachmentAccept = ['.txt,.md,.csv,.tsv,.json,.png,.jpg,.jpeg,.webp,.gif', ...documentFormats.map((format) => `.${format}`)].join(',');
+export const dashboardAttachmentAccept = dashboardAttachmentFormats.map((format) => `.${format}`).join(',');
+
+export async function readDashboardAttachment(file: File): Promise<DashboardAttachment> {
+  const format = file.name.split('.').at(-1)?.toLowerCase();
+  if (!dashboardAttachmentFormats.some((item) => item === format)) throw new Error(`${file.name} 的格式不支持。请选择 CSV、XLSX、DOCX、MD 或 PDF。`);
+  if (!file.size) throw new Error(`${file.name} 是空文件。`);
+  const attachment = await readPiAttachment(file);
+  if ('data' in attachment) throw new Error(`${file.name} 内容与文件格式不符。`);
+  if ('text' in attachment && !attachment.text.trim()) throw new Error(`${file.name} 没有可读取的文字。`);
+  return attachment;
+}
 
 export async function readPiAttachment(file: File): Promise<PiAttachment> {
   const format = file.name.split('.').at(-1)?.toLowerCase();

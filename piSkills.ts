@@ -78,7 +78,7 @@ export async function installSkill(storage: string, upload: Buffer): Promise<Ski
       await writeFile(target, bytes, { flag: 'wx', mode: 0o600 });
     }
     const { skills: [skill] } = loadSkillsFromDir({ dir: root, source: 'shop-advisor' });
-    if (!skill) throw new Error('Pi 无法加载此技能。');
+    if (!skill) throw new Error('无法加载此技能，请检查压缩包里的技能说明。');
     return skill;
   } catch (error) {
     await rm(directory, { recursive: true, force: true });

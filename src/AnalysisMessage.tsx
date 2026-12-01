@@ -3,6 +3,7 @@ import { Marked, Renderer } from 'marked';
 import markedCjkFriendly from 'marked-cjk-friendly';
 import { memo } from 'react';
 import type { Message } from './analysisTasks';
+import { analysisMessageText } from './analysisCopy';
 
 const markdown = new Marked({ gfm: true, breaks: true }, markedCjkFriendly(), {
   renderer: {
@@ -49,11 +50,12 @@ function renderMarkdown(text: string) {
 
 export const AnalysisMessage = memo(function AnalysisMessage({ author, text, live = false }: Message & { live?: boolean }) {
   if (!text) return null;
-  const html = author === 'assistant' ? renderMarkdown(text) : null;
+  const visibleText = author === 'assistant' ? analysisMessageText(text) : text;
+  const html = author === 'assistant' ? renderMarkdown(visibleText) : null;
   return (
     <div className={`message message-${author}`} aria-live={live ? 'off' : undefined}>
       <span className="message-author">{author === 'assistant' ? '小店参谋' : '店主'}</span>
-      {html === null ? <p className="message-text">{text}</p> : <div className="message-markdown" dangerouslySetInnerHTML={{ __html: html }} />}
+      {html === null ? <p className="message-text">{visibleText}</p> : <div className="message-markdown" dangerouslySetInnerHTML={{ __html: html }} />}
     </div>
   );
 });

@@ -4,6 +4,7 @@ import { latestMatching, type AnalysisRound, type TraceCall } from './analysisTr
 import type { Call } from './demo';
 import { dimensions, formatMetric, formatMinuteRange, formatRange, incompleteNotice, metricKeys, metrics, slotLabel, type Dimension, type Metric, type Summary } from './orders';
 import type { SemanticSelection } from './SemanticsWorkspace';
+import { analysisMessageText } from './analysisCopy';
 
 const callStatuses = { ok: '成功', missing: '数据不足', error: '失败', running: '进行中', cancelled: '已取消' };
 const roundStatuses = { running: '进行中', waiting: '等待补充', complete: '已完成', partial: '部分完成', failed: '失败', cancelled: '已取消' };
@@ -63,7 +64,7 @@ const TraceEntry = memo(function TraceEntry({ call, openSemantics, taskId, retry
       {output.missingFields && coverage && <p>{incompleteNotice({ coverage, missingFields: output.missingFields })}</p>}
       {missingDates && missingDates.current.length > 0 && <p>本期缺少 {missingDates.current.join('、')}</p>}
       {missingDates && missingDates.previous.length > 0 && <p>对比期缺少 {missingDates.previous.join('、')}</p>}
-      {output.message && <p>{output.message}</p>}
+      {output.message && <p>{analysisMessageText(output.message)}</p>}
       {experience && <div className="trace-experience">
         <p>已采用「{experience.title}」 · v{experience.version}</p><p>{experience.description}</p>
         {experience.exception && <p>适用例外 {experience.exception}</p>}
@@ -77,7 +78,7 @@ const TraceEntry = memo(function TraceEntry({ call, openSemantics, taskId, retry
       {changed && <><h4>模型请求参数</h4><pre tabIndex={0}>{JSON.stringify(call.requested, null, 2)}</pre></>}
       <h4>{call.status === 'running' || call.status === 'cancelled' || call.status === 'error' && !call.requested && call.output === undefined ? '请求参数' : '执行参数'}</h4>
       <pre tabIndex={0}>{JSON.stringify(call.input, null, 2)}</pre>
-      {call.output !== undefined && <><h4>返回结果</h4><pre tabIndex={0}>{JSON.stringify(call.output, null, 2)}</pre></>}
+      {call.output !== undefined && <><h4>返回结果</h4><pre tabIndex={0}>{call.status === 'error' ? analysisMessageText(JSON.stringify(call.output, null, 2)) : JSON.stringify(call.output, null, 2)}</pre></>}
       {retry && <button type="button" className="button button-outline trace-retry" onClick={retry}>按原条件重试</button>}
     </div>}
   </details>;
@@ -115,7 +116,7 @@ export const AnalysisProcess = memo(function AnalysisProcess({ round, taskId, cl
       <span className="process-status" data-status={status}>{status === 'waiting' && clarification?.answer ? '已补充' : roundStatuses[status]}</span>
       <ChevronDown className="process-chevron" size={14} aria-hidden="true" />
     </summary>
-    {round.notice && <p className="process-notice">{round.notice}</p>}
+    {round.notice && <p className="process-notice">{analysisMessageText(round.notice)}</p>}
     <ol className="process-steps">
       <li>
         <h3>发起分析</h3>
@@ -129,7 +130,7 @@ export const AnalysisProcess = memo(function AnalysisProcess({ round, taskId, cl
         {skill && <p>技能 {skill.name} · {{ selected: '等待加载', loaded: '已加载说明', unavailable: '未能加载' }[skill.status]}</p>}
       </li>
       {question && <li>
-        <h3>澄清</h3><p>{question}</p>
+        <h3>澄清</h3><p>{analysisMessageText(question)}</p>
         {reply && <p>店主回答 {reply}</p>}
         {clarify && <button type="button" className="text-button process-link" ref={clarifyRef} onClick={clarify}>补充信息 <ArrowRight size={14} aria-hidden="true" /></button>}
         {answered && clarification && <p>上一问的回答 {answered.answer}</p>}

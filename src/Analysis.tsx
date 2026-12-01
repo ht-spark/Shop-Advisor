@@ -1,14 +1,16 @@
 import SemanticsWorkspace, { type SemanticSelection } from './SemanticsWorkspace';
 import { AnalysisSemantics, TaskEventEditor } from './AnalysisSemantics';
-import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { ArrowRight, ArrowUp, CalendarDays, ChevronDown, ClipboardList, FileSearch, PanelLeft, Paperclip, RotateCcw, Square, Store, Terminal, TriangleAlert, X } from 'lucide-react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { ArrowRight, ArrowUp, CalendarDays, ChevronDown, ClipboardList, FileSearch, PanelLeft, Paperclip, RotateCcw, Square, Store, Terminal, TriangleAlert } from 'lucide-react';
 import { AnalysisMessage } from './AnalysisMessage';
+import { analysisMessageText } from './analysisCopy';
 import { TaskDialog, TaskSidebar, type TaskOperation } from './AnalysisTasksView';
 import { taskTitle } from './analysisTasks';
 import { latestMatching } from './analysisTrace';
 import { AnalysisProcess, showTrace, ToolTrace } from './AnalysisProcess';
 import { ComposerSkills } from './ComposerSkills';
 import { ComposerModels } from './ComposerModels';
+import { ComposerAttachments, ComposerUpload, submitComposerOnEnter } from './ComposerAttachments';
 import { ClarificationDialog } from './ClarificationDialog';
 import type { ThinkingLevel } from './modelOptions';
 import { actionFor, actionStatuses, type ActionStatus } from './demo';
@@ -162,7 +164,6 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
   const messageList = useRef<HTMLDivElement>(null);
   const following = useRef(true);
   const questionField = useRef<HTMLTextAreaElement>(null);
-  const filePicker = useRef<HTMLInputElement>(null);
   const sidebarToggle = useRef<HTMLButtonElement>(null);
   const newTaskButton = useRef<HTMLButtonElement>(null);
   const clarifyButton = useRef<HTMLButtonElement>(null);
@@ -287,13 +288,6 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
     if (!task) window.requestAnimationFrame(() => questionField.current?.focus({ preventScroll: true }));
   }
 
-  function submitOnEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-      event.preventDefault();
-      event.currentTarget.form?.requestSubmit();
-    }
-  }
-
   async function addFiles(files: File[]) {
     if (!files.length) return;
     if (files.length + attachments.length > 3) { setAttachmentError('每条消息最多添加 3 个附件。'); return; }
@@ -307,30 +301,16 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
 
   const composer = (
     <form className="composer" onSubmit={send}>
-      <input type="file" hidden ref={filePicker} accept={attachmentAccept} multiple onChange={(event) => {
-        const files = [...(event.target.files ?? [])];
-        event.target.value = '';
-        void addFiles(files);
-      }} />
       <label htmlFor="shop-question" className="visually-hidden">经营问题</label>
       <textarea id="shop-question" name="question" rows={3} placeholder={task ? '继续这个分析…' : '例如：这周营业额怎么降了？'} value={input} maxLength={180} disabled={Boolean(question)}
-        onChange={(event) => setInput(event.target.value)} onKeyDown={submitOnEnter} autoComplete="off" ref={questionField} />
+        onChange={(event) => setInput(event.target.value)} onKeyDown={submitComposerOnEnter} autoComplete="off" ref={questionField} />
       <div className="composer-controls">
-        {attachments.length > 0 && <ul className="composer-attachments" aria-label="待发送附件">
-          {attachments.map((file, index) => (
-            <li key={`${file.name}-${index}`}>
-              <span title={file.name}>{file.name}{'truncated' in file && file.truncated ? '（内容已截取）' : ''}</span>
-              <button type="button" className="button button-icon" aria-label={`移除 ${file.name}`} onClick={() => setAttachments((current) => current.filter((_, i) => i !== index))}>
-                <X size={14} aria-hidden="true" />
-              </button>
-            </li>
-          ))}
-        </ul>}
+        <ComposerAttachments files={attachments} onRemove={(index) => setAttachments((current) => current.filter((_, i) => i !== index))} />
         {reading && <p className="form-caption" role="status">正在读取附件…</p>}
         {attachmentError && <p className="form-error" role="alert">{attachmentError}</p>}
         <div className="composer-footer">
           <div className="composer-tools">
-            <button type="button" className="text-button button-icon" disabled={pending || reading || Boolean(question)} aria-label="上传文件" title="上传文件" onClick={() => filePicker.current?.click()}><Paperclip size={17} aria-hidden="true" /></button>
+            <ComposerUpload accept={attachmentAccept} disabled={pending || reading || Boolean(question)} onFiles={addFiles} />
             <ComposerSkills skills={skills} selected={selectedSkill} onSelect={setSkill} updatePi={updatePi}
               disabled={Object.values(flow.activities).some((activity) => activity.engine === 'pi')} modelEnabled={Boolean(flow.model)} />
           </div>
@@ -397,7 +377,7 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
                   <button type="button" className="button button-outline" ref={clarifyButton} onClick={() => setDismissedQuestion(null)}>补充信息</button>
                 </div>}
                 {task.memoryNote && task.diagnosis?.report.semantics?.id && <button type="button" className="button button-outline" onClick={() => setReviewEvent(true)}>补充事件详情</button>}
-                {notice && <p className="form-error analysis-notice" role="status">{notice}</p>}
+                {notice && <p className="form-error analysis-notice" role="status">{analysisMessageText(notice)}</p>}
                 {!workbookNames && <Evidence key={task.id} flow={flow} context={context} openSemantics={openSemantics} />}
               </div>
             </div>

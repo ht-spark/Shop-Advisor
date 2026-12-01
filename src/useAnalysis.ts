@@ -270,8 +270,8 @@ export function useAnalysis(dataset: Dataset, period: Period, filters: Filters, 
     }
   }
 
-  function begin(metric: Metric, prompt = `帮我看看${metrics[metric]}为什么变化。`) {
-    const context = { ...makeContext(dataset, period, metric, filters), rules };
+  function begin(metric: Metric, prompt = `帮我看看${metrics[metric]}为什么变化。`, dashboardContext?: Context) {
+    const context = dashboardContext ?? { ...makeContext(dataset, period, metric, filters), rules };
     const next = startTask(prompt, context);
     if (model) {
       void runPi(next, `${prompt}\n请分析${formatRange(context.current)}的${metrics[metric]}。`, dataset, context, [], undefined, undefined, true);

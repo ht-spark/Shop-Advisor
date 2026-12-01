@@ -225,14 +225,14 @@ export function queryMetrics(dataset: Dataset, context: Context): Summary {
   return { missingFields: { current: current.missingFields, previous: previous.missingFields }, current: current.totals, previous: previous.totals, daily: { current: current.daily, previous: previous.daily }, coverage: { current: current.coverage, previous: previous.coverage } };
 }
 
-export function queryBreakdown(dataset: Dataset, context: Context, summary: Summary, dimension: Dimension, measure: Metric = 'orders'): DetailRow[] {
+export function queryBreakdown(dataset: Dataset, context: Context, summary: Summary, dimension: Dimension, measure: Metric = 'orders', available?: ReturnType<typeof datasetOptions>): DetailRow[] {
   if (dimension === 'day') {
     return summary.daily.current.map((day, index) => {
       const previous = summary.daily.previous[index];
       return { label: `${formatDate(day.date, true)} / ${formatDate(previous.date, true)}`, current: day[measure], previous: previous[measure] };
     });
   }
-  const options = datasetOptions(dataset, context);
+  const options = available ?? datasetOptions(dataset, context);
   if (!options.dimensions.includes(dimension)) return [];
 
   const covered = new Set([...summary.daily.current, ...summary.daily.previous].filter((day) => day.complete).map((day) => day.date));

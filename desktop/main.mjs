@@ -27,7 +27,7 @@ const handlePi = createPiHandler(token, undefined, app.getPath('userData'));
 const piServer = createServer((request, response) => {
   void handlePi(request, response, () => {
     response.writeHead(404, { 'Content-Type': 'application/json' });
-    response.end(JSON.stringify({ message: '未找到 Pi 接口。' }));
+    response.end(JSON.stringify({ message: '暂时无法连接分析服务，请重新打开小店参谋。' }));
   });
 });
 

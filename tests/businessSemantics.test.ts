@@ -11,7 +11,65 @@ import { createPiHandler } from '../piServer';
 import { analyze, demoDataset, describeInsight, type Report } from '../src/demo';
 import { allFilters, datasetOptions, isComparable, makeContext, queryBreakdown, queryMetrics, type Dataset } from '../src/orders';
 import { matchingMetrics, profileRules, type EntryInput, type SemanticSnapshot } from '../src/semantics';
-import type { PiEvent } from '../src/piApi';
+import { readDashboardAttachment, type DashboardAttachment, type DashboardEvent, type PiEvent } from '../src/piApi';
+import { defaultPlan, normalizePlanChannels, parseDashboardPlan, validatePlanOptions, type DashboardPlan } from '../src/dashboardPlan';
+import { boardLibraryKey, defaultBoard, linkBoardDataset, readBoardLibrary } from '../src/boardLibrary';
+
+test('看板库恢复旧版名称和订单来源，分别绑定每张看板的文件', () => {
+  const demo = demoDataset('orders');
+  const imported: Dataset = { ...demo, id: 'file-a', store: { id: 'store-a', name: '门店 A' },
+    source: { kind: 'import', filename: 'a.csv', sheet: 'CSV', importedAt: '2026-11-30', hash: 'a' } };
+  const plan = { ...defaultPlan('orders', 'channel'), title: '经营看板 A', channel: '外卖' };
+  const entries = new Map([
+    ['shop-advisor.boards.v1.import.store-a', JSON.stringify({ active: 'a', boards: [{ id: 'a', plan }] })],
+    [`shop-advisor.boards.v1.demo.${demo.store.id}`, JSON.stringify({ active: 'b', boards: [{ id: 'b', plan: { ...plan, title: '经营看板 B' } }] })],
+  ]);
+  const storage = { length: entries.size, key: (index: number) => [...entries.keys()][index], getItem: (key: string) => entries.get(key) ?? null } as Storage;
+  const { legacyActive, ...library } = readBoardLibrary(storage, [imported], imported.id, demo.store.id);
+  assert.equal(legacyActive, 'a');
+  assert.deepEqual(library.boards.map(({ name, datasetId }) => [name, datasetId]), [['经营看板 A', 'file-a'], ['经营看板 B', undefined]]);
+  const next = linkBoardDataset(linkBoardDataset(library, 'b', 'file-b'), defaultBoard, 'file-preset');
+  assert.equal(next.boards[0].datasetId, 'file-a');
+  assert.equal(next.boards[0].plan?.channel, '外卖');
+  assert.equal(next.boards[1].datasetId, 'file-b');
+  assert.equal(next.boards[1].plan?.channel, '');
+  assert.equal(next.presetDatasetId, 'file-preset');
+  entries.set(boardLibraryKey, JSON.stringify({ ...next, boards: next.boards.filter(({ id }) => id !== 'a') }));
+  assert.deepEqual(readBoardLibrary(storage, [imported], imported.id, demo.store.id).boards.map(({ id }) => id), ['b']);
+  assert.throws(() => linkBoardDataset(next, 'removed', 'file-a'), /已删除/);
+});
+
+test('多渠道趋势配置保留渠道，使用门店别名并提示缺失渠道', () => {
+  const plan = parseDashboardPlan({ title: '渠道趋势', widgets: [
+    { kind: 'trend', metric: 'orders', width: 'full', channels: ['外卖', '堂食'] },
+  ] });
+  const options = { dimensions: ['channel'] as const, channels: ['外卖', '门店'], slots: [], slotLabels: {},
+    channelAliases: [{ raw: '堂食', canonical: '门店' }] };
+  const catalog = { ...options, dimensions: [...options.dimensions] };
+  const normalized = normalizePlanChannels(plan, catalog);
+  assert.deepEqual(normalized.widgets[0].channels, ['外卖', '门店']);
+  assert.doesNotThrow(() => validatePlanOptions(normalized, catalog));
+  assert.throws(() => validatePlanOptions(plan, { ...catalog, channelAliases: [] }), /没有「堂食」渠道/);
+  assert.throws(() => validatePlanOptions(normalized, { ...catalog, dimensions: [] }), /缺少完整的渠道数据/);
+  assert.deepEqual(parseDashboardPlan(JSON.parse(JSON.stringify(normalized))).widgets[0], normalized.widgets[0]);
+});
+
+test('分项对比保留标签指标和样式，并容许部分维度不可用', () => {
+  const widget = { kind: 'comparison', width: 'full', metric: 'orders', dimension: 'day', chartStyle: 'horizontal', tabs: [
+    { dimension: 'channel' }, { dimension: 'day', metric: 'ticket' },
+  ] };
+  const draft = { title: '经营日报', theme: 'lake', density: 'compact', widgets: [widget] };
+  const saved = parseDashboardPlan(JSON.parse(JSON.stringify(draft)));
+  assert.equal(saved.theme, 'lake');
+  assert.equal(saved.density, 'compact');
+  assert.deepEqual(saved.widgets, [widget]);
+  const options = { dimensions: ['day' as const], channels: [], slots: [], slotLabels: {} };
+  assert.doesNotThrow(() => validatePlanOptions(saved, options));
+  assert.throws(() => validatePlanOptions(saved, { ...options, dimensions: [] }), /缺少分项对比/);
+  assert.throws(() => parseDashboardPlan({ ...draft, widgets: [{ ...widget, tabs: [...widget.tabs, widget.tabs[0]] }] }), /不能重复/);
+  assert.throws(() => parseDashboardPlan({ ...draft, widgets: [{ ...widget, chartStyle: 'area' }] }), /图表样式与组件类型/);
+  assert.equal(parseDashboardPlan({ title: '旧看板', widgets: [{ kind: 'bar', width: 'half', metric: 'orders', dimension: 'day' }] }).theme, undefined);
+});
 
 async function testDirectory(t: TestContext) {
   const directory = await mkdtemp(join(tmpdir(), 'shop-semantics-test-'));
@@ -163,6 +221,88 @@ function assistantChunks(id: string, content: string | ToolRequest | ToolRequest
     .map((choice) => `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 1795870000, model: 'test-local', choices: [{ index: 0, ...choice }] })}\n\n`)
     .join('') + 'data: [DONE]\n\n';
 }
+
+test('智能看板逐阶段生成，使用草稿继续调整并拦截缺少维度的方案', async (t) => {
+  const root = await testDirectory(t);
+  let requests = 0;
+  let workbookId: string;
+  const draft: DashboardPlan = { title: '下午茶看板', theme: 'lake', density: 'compact', days: 7, timeSlot: 'afternoon', widgets: [
+    { kind: 'metric', metric: 'revenue', width: 'half' },
+    { kind: 'trend', metric: 'orders', width: 'full', chartStyle: 'area' },
+    { kind: 'comparison', metric: 'orders', width: 'full', tabs: [{ dimension: 'time_slot' }, { dimension: 'day', metric: 'ticket' }] },
+  ] };
+  const model = await listen(createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = Buffer.concat(chunks).toString();
+    requests += 1;
+    const content = requests === 1 ? { name: 'query_workbook', args: { workbookId, sheet: '参考指标', headerRow: 1, sumColumns: ['A'] } }
+      : requests === 2 ? { name: 'draft_dashboard', args: { ...draft, summary: '已添加营业额和订单趋势。' } }
+      : requests === 3 ? { name: 'draft_dashboard', args: { ...draft, summary: '尝试按渠道查数。', widgets: [{ kind: 'bar', metric: 'orders', dimension: 'channel', width: 'full' }] } }
+      : { name: 'draft_dashboard', args: { ...draft, theme: undefined, density: undefined, summary: '已将趋势指标改为客单价。',
+        widgets: [draft.widgets[0], { ...draft.widgets[1], metric: 'ticket' }, draft.widgets[2]] } };
+    if (requests === 1) assert.match(body, /活动目标.csv.*对比时期.md.*图表示例.xlsx/);
+    if (requests === 2) {
+      const { messages } = JSON.parse(body);
+      assert.match(messages.find((message: { role: string }) => message.role === 'tool')?.content ?? '', /75/);
+    }
+    if (requests > 2) assert.match(body, /下午茶看板/);
+    if (requests === 3) assert.match(body, /交接记录.docx.*经营摘要.pdf/);
+    if (requests === 4) assert.match(body, /缺少完整的渠道数据/);
+    assert.doesNotMatch(body, /revenueCents/);
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    response.end(assistantChunks(randomUUID(), content));
+  }), t);
+  const handler = createPiHandler(undefined, root);
+  const host = await listen(createServer((req, res) => { void handler(req, res, () => res.writeHead(404).end()); }), t);
+  const headers = { 'Content-Type': 'application/json', 'X-Shop-Client': randomUUID() };
+  const post = (action: string, body: object) => fetch(`${host}/api/pi/${action}`, { method: 'POST', headers, body: JSON.stringify(body) });
+  const config = await post('save-model', { endpoint: model, model: 'test-local', protocol: 'openai-completions' });
+  const { models: [{ id: modelId }] } = await config.json();
+  const { utils, write } = await import('xlsx');
+  const workbook = utils.book_new();
+  utils.book_append_sheet(workbook, utils.aoa_to_sheet([['营业额'], [30], [45]]), '参考指标');
+  const upload = await fetch(`${host}/api/pi/attachment?format=xlsx`, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/octet-stream' },
+    body: write(workbook, { type: 'buffer', bookType: 'xlsx' }) });
+  assert.ok(upload.ok);
+  ({ workbookId } = await upload.json());
+  const dataset = demoDataset('orders');
+  const context = makeContext(dataset, 7, 'revenue');
+  const options = { ...datasetOptions(dataset, context), dimensions: ['time_slot', 'day'], slotLabels: {} };
+  const catalog = { current: options, 7: options, 14: options, range: dataset.range };
+  async function generate(prompt: string, attachments: DashboardAttachment[], previous?: DashboardPlan) {
+    const response = await post('dashboard', { id: randomUUID(), modelId, context, catalog, preset: defaultPlan('revenue', 'time_slot'),
+      draft: previous, prompt, history: [], attachments });
+    assert.ok(response.ok);
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    const first = await reader.read();
+    assert.match(first.value ?? '', /^\{"type":"progress","stage":"planning"\}/);
+    let body = first.value ?? '';
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      body += next.value;
+    }
+    return body.trim().split('\n').map((line) => JSON.parse(line) as DashboardEvent);
+  }
+  const csv = await readDashboardAttachment(new File(['指标,目标\n营业额,50'], '活动目标.csv'));
+  const md = await readDashboardAttachment(new File(['# 对比时期\n按周对比'], '对比时期.md'));
+  const created = await generate('生成下午茶看板', [csv, md, { name: '图表示例.xlsx', workbookId }]);
+  assert.ok(created.some((event) => event.type === 'progress' && event.stage === 'reading'));
+  assert.deepEqual(created.at(-1), { type: 'done', plan: draft, summary: '已添加营业额和订单趋势。' });
+  const revised = await generate('把趋势图换成客单价', [
+    { name: '交接记录.docx', text: '先看工作日。' }, { name: '经营摘要.pdf', text: '关注平均每单金额。' },
+  ], draft);
+  assert.equal(revised.filter((event) => event.type === 'progress' && event.stage === 'validating').length, 2);
+  const done = revised.at(-1);
+  assert.ok(done?.type === 'done' && done.plan);
+  assert.equal(done.plan.widgets[1].metric, 'ticket');
+  assert.equal(done.plan.widgets[1].chartStyle, 'area');
+  assert.deepEqual(done.plan.widgets[2].tabs, draft.widgets[2].tabs);
+  assert.equal(done.plan.theme, 'lake');
+  assert.equal(done.plan.density, 'compact');
+  assert.equal(requests, 4);
+});
 
 test('Excel 查表期限到达后，以已返回的证据继续生成结论', async (t) => {
   const root = await testDirectory(t);
