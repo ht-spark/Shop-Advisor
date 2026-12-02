@@ -5,7 +5,8 @@ import { finishTraceCalls, latestMatching, saveRound, updateTraceCall, type Anal
 import { dateCount, dayOptions, dimensions, formatRange, isDate, makeContext, metricKeys, metrics, sceneKeys, type Context, type Dataset, type Filters, type Metric, type Period } from './orders';
 import { streamPi, type Clarification, type PiClarification, type SavedModel, type PiAttachment } from './piApi';
 import { matchingMetricDefinitions, matchingMetrics, type SemanticEntry } from './semantics';
-import { matchAction, resolveSemantics } from './semanticsApi';
+import { analyzeRound, matchAction } from './semanticsApi';
+import type { ActionRecord, ExperienceDraft } from './evolution';
 import type { ThinkingLevel } from './modelOptions';
 
 type Activity = { engine: 'rules' | 'pi'; answer?: string; calls?: Call[]; notice?: string };
@@ -73,7 +74,7 @@ function recordRound(task: AnalysisTask, round: AnalysisRound, answered?: string
 
 function reportRound(round: AnalysisRound, report: Report): AnalysisRound {
   const partial = report.detailStatus !== 'ok' || round.calls.some((call) => call.status === 'error' || call.status === 'missing');
-  return { ...round, context: report.context, insight: report.insight, status: partial ? 'partial' : 'complete',
+  return { ...round, context: report.context, available: report.semantics?.available, insight: report.insight, status: partial ? 'partial' : 'complete',
     action: report.detailStatus === 'error' ? undefined : actionFor(report) };
 }
 
@@ -141,7 +142,7 @@ export function useAnalysis(dataset: Dataset, period: Period, filters: Filters, 
     });
   }
 
-  async function runRules(id: string, selected: Dataset, round: AnalysisRound, retry?: Report, expression = '') {
+  async function runRules(id: string, selected: Dataset, round: AnalysisRound, retry?: Report, expression = '', retryRoundId?: string) {
     if (jobs.current.has(id)) return;
     const controller = new AbortController();
     const job: Job = { engine: 'rules', cancel: () => controller.abort() };
@@ -149,19 +150,20 @@ export function useAnalysis(dataset: Dataset, period: Period, filters: Filters, 
     setActivities((current) => ({ ...current, [id]: { engine: 'rules' } }));
     const context = round.context;
     try {
-      const snapshot = retry?.semantics ?? await resolveSemantics(id, selected, context, expression, true, retry?.context.semanticContextId, controller.signal);
+      const result = retry && !retryRoundId ? { snapshot: retry.semantics!, report: undefined, newCalls: undefined }
+        : await analyzeRound(id, round.id, tasks.find((item) => item.id === id)?.prompt ?? expression, selected, context, expression, retryRoundId, controller.signal);
+      const { snapshot } = result;
       if (jobs.current.get(id) !== job) return;
-      const issue = snapshot.issues[0];
+      const issue = snapshot?.issues[0];
       if (issue) {
         updateTask(id, (item) => ({ ...recordRound(item, { ...round, status: 'waiting', clarification: { question: issue.message } }), draft: { prompt: expression, metric: context.metric, period: context.current, issue },
           messages: [...item.messages, { author: 'assistant', text: issue.message }] }));
         return;
       }
-      const report = analyze(selected, snapshot.context, retry, snapshot);
-      const newCalls = report.calls.slice(retry?.calls.length ?? 0).map((call) => ({ ...call, id: crypto.randomUUID(),
-        retryOf: latestMatching(retry?.calls, (previous) => previous.tool === call.tool && previous.status === 'error')?.id }));
-      report.calls = [...(retry?.calls ?? []), ...newCalls];
-      const finished = reportRound({ ...round, calls: newCalls }, report);
+      // Older tasks can still retry locally when their original server evidence predates round storage.
+      const report = retry && !retryRoundId ? analyze(selected, retry.context, retry, snapshot) : result.report!;
+      const newCalls = retry && !retryRoundId ? report.calls.slice(retry.calls.length).map((call) => ({ ...call, id: crypto.randomUUID(), retryOf: retry.calls.at(-1)?.id })) : result.newCalls!;
+      const finished = reportRound({ ...round, calls: newCalls.map((call) => ({ ...call, id: call.id ?? crypto.randomUUID() })), registered: Boolean(report.semantics?.id && (!retry || retryRoundId)) }, report);
       updateTask(id, (item) => ({ ...recordRound(item, finished), context: report.context, diagnosis: { report, roundId: round.id }, calls: undefined, notice: undefined,
         messages: [...item.messages, { author: 'assistant', text: resultMessage(report) }] }));
     } catch (error) {
@@ -192,7 +194,7 @@ export function useAnalysis(dataset: Dataset, period: Period, filters: Filters, 
     const files = attachments.length ? `\n附件：${attachments.map((file) => file.name).join('、')}` : '';
     const userMessage: Message = { author: 'user', text: `${message}${files}` };
     const resume = target.clarification;
-    let round = startRound(target, context, resume?.skill ?? skill);
+    let round: AnalysisRound = { ...startRound(target, context, resume?.skill ?? skill), engine: 'pi' };
     if (resume) round = { ...round, answered: { question: resume.question, answer: message } };
     const persistRound = () => {
       const progress = round;
@@ -209,7 +211,7 @@ export function useAnalysis(dataset: Dataset, period: Period, filters: Filters, 
     let completed = false;
     let frame: number | undefined;
     try {
-      await streamPi({ id: session.id, taskId: id, explicit, modelId: model.id, thinkingLevel, history: target.messages.slice(-24).map(({ author, text }) => ({ author, text: text.slice(-4000) })),
+      await streamPi({ id: session.id, taskId: id, roundId: round.id, previousRoundId: target.diagnosis?.roundId, retryRoundId: retry ? target.rounds?.find((item) => item.id === target.diagnosis?.roundId && item.registered)?.id : undefined, explicit, modelId: model.id, thinkingLevel, history: target.messages.slice(-24).map(({ author, text }) => ({ author, text: text.slice(-4000) })),
         prompt: message, dataset: selected, context, attachments: outgoing, skill: resume?.skill ?? skill, retry, resume }, (event) => {
         if (controller.signal.aborted || jobs.current.get(id) !== job) return;
         if (event.type === 'text') answer += event.delta;
@@ -256,6 +258,7 @@ export function useAnalysis(dataset: Dataset, period: Period, filters: Filters, 
           if (response && (!resume || completed)) messages.push({ author: 'assistant', text: response });
           const hasEvidence = finalRound.calls.some((call) => call.status === 'ok' || call.status === 'missing');
           const result = visibleReport ? reportRound(finalRound, visibleReport) : finalRound;
+          if (!waiting && report?.semantics?.id) result.registered = true;
           if (waiting) Object.assign(result, { status: 'waiting', action: undefined, clarification: { question: waiting.question } });
           else if (!completed) result.status = controller.signal.aborted ? 'cancelled' : hasEvidence ? 'partial' : 'failed';
           else if (partial) result.status = 'partial';
@@ -341,7 +344,7 @@ export function useAnalysis(dataset: Dataset, period: Period, filters: Filters, 
     } else {
       const round = startRound(task, report.context);
       append(task, [{ author: 'user', text: `重试${dimensions[report.dimension]}明细查询` }], { notice: undefined, rounds: saveRound(task.rounds, round) });
-      void runRules(task.id, previous, round, report);
+      void runRules(task.id, previous, round, report, '', active.roundId && task.rounds?.find(({ id }) => id === active.roundId)?.registered ? active.roundId : undefined);
     }
   }
 
@@ -357,6 +360,17 @@ export function useAnalysis(dataset: Dataset, period: Period, filters: Filters, 
       append(task, [{ author: 'user', text: message }], { context, draft: undefined, notice: undefined, calls: undefined, rounds: saveRound(task.rounds, round) });
       void runRules(task.id, dataset, round);
     }
+  }
+
+  function recoverEvidence() {
+    if (!task || !active || question || jobs.current.has(task.id)) return;
+    const original = findDataset(active.report.context.datasetId);
+    if (!original) return;
+    const context = active.report.context;
+    const message = '按原诊断范围重新查数，补齐反馈依据。';
+    const round = startRound(task, context);
+    append(task, [{ author: 'user', text: message }], { notice: undefined, rounds: saveRound(task.rounds, round) });
+    void runRules(task.id, original, round);
   }
 
   function updateDiagnosis(change: (item: Diagnosis) => Diagnosis) {
@@ -390,7 +404,7 @@ export function useAnalysis(dataset: Dataset, period: Period, filters: Filters, 
   }
 
   return {
-    task, tasks, activities, active, begin, send, retry, recheck, model, analysisDataset, storageError, renameTask, deleteTask,
+    task, tasks, activities, active, begin, send, retry, recheck, recoverEvidence, model, analysisDataset, storageError, renameTask, deleteTask,
     messages: task?.messages ?? emptyMessages, liveAnswer: activity?.answer, question, pending: Boolean(activity), generating: activity?.engine === 'pi',
     liveCalls: activity?.calls ?? task?.calls ?? emptyCalls, notice: activity?.notice ?? task?.notice,
     recordDraft: (entry: SemanticEntry) => {
@@ -398,9 +412,23 @@ export function useAnalysis(dataset: Dataset, period: Period, filters: Filters, 
       updateTask(task.id, (item) => {
         const round = item.rounds?.find(({ id }) => id === active.roundId);
         if (!round) return item;
-        return recordRound(item, { ...round, drafts: [...(round.drafts ?? []), { id: entry.id, title: entry.title }] });
+        return recordRound(item, { ...round, drafts: [...(round.drafts ?? []).filter(({ id }) => id !== entry.id), { id: entry.id, title: entry.title }] });
       });
     },
+    trackEvolution: (taskId: string, roundId: string, action?: ActionRecord, draft?: ExperienceDraft) => updateTask(taskId, (item) => {
+      const round = item.rounds?.find(({ id }) => id === roundId);
+      if (!round) return item;
+      const review = action?.review;
+      const actionHistory = [...(round.actionHistory ?? []).filter(({ id }) => id !== action?.id), ...(action ? [action] : [])];
+      const calls = review && !round.calls.some(({ id }) => id === review.id) ? [...round.calls, { id: review.id,
+        tool: 'review_action' as const, label: '行动指标回看', status: review.evaluation === 'insufficient' ? 'missing' as const : 'ok' as const,
+        input: { ...action.context, actionId: action.id, current: review.observation.period, previous: review.baseline.period, watch: review.metric,
+          observationDatasetId: review.observation.datasetId, baselineDatasetId: review.baseline.datasetId }, output: review }] : round.calls;
+      return recordRound(item, { ...round, calls, actionHistory, action: action?.plan ?? round.action,
+        followUp: action?.status ? actionStatuses[action.status] + (review ? ' · 已回看指标' : '') : round.followUp,
+        drafts: draft ? [...(round.drafts ?? []).filter(({ id }) => id !== draft.id), { id: draft.id, title: draft.entry.title, experience: true }] : round.drafts });
+    }),
+    reviewDatasets: imports,
     clearMemoryNote: (id: string) => updateTask(id, (item) => ({ ...item, memoryNote: undefined })),
     newTask: () => setSelectedId(null), openTask: setSelectedId,
     stop: () => { if (task && activity?.engine === 'pi') jobs.current.get(task.id)?.cancel(); },

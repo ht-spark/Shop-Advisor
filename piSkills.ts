@@ -50,10 +50,11 @@ async function unpackSkill(upload: Buffer) {
     const entry = entries.get(entryPath)!;
     if (!entry.uncompressedSize || entry.uncompressedSize > skillArchiveLimits.entryBytes) throw new Error('SKILL.md 须为 64 KB 以内的非空文件。');
     const prefix = entryPath.slice(0, -'SKILL.md'.length);
-    const files = new Map<string, Buffer>();
+    const files = new Map<string, { bytes: Buffer; mode: number }>();
     for (const [path, entry] of entries) {
       if (path.startsWith(prefix) && !path.endsWith('/.DS_Store') && path !== '.DS_Store') {
-        files.set(path.slice(prefix.length), await archiveEntry(archive, entry));
+        const executable = ((entry.externalFileAttributes >>> 16) & 0o111) !== 0;
+        files.set(path.slice(prefix.length), { bytes: await archiveEntry(archive, entry), mode: executable ? 0o700 : 0o600 });
       }
     }
     return files;
@@ -64,7 +65,7 @@ async function unpackSkill(upload: Buffer) {
 
 export async function installSkill(storage: string, upload: Buffer): Promise<Skill> {
   const files = await unpackSkill(upload);
-  const { frontmatter: { name, description } } = parseFrontmatter(files.get('SKILL.md')!.toString('utf8'));
+  const { frontmatter: { name, description } } = parseFrontmatter(files.get('SKILL.md')!.bytes.toString('utf8'));
   if (typeof name !== 'string' || !validName.test(name) || name.length > 64 || typeof description !== 'string' || !description.trim() || description.length > 1024) {
     throw new Error('SKILL.md 须提供 name 和 description，name 使用小写字母、数字和连字符。');
   }
@@ -72,10 +73,10 @@ export async function installSkill(storage: string, upload: Buffer): Promise<Ski
   const directory = await mkdtemp(join(storage, 'skill-'));
   try {
     const root = join(directory, name);
-    for (const [path, bytes] of files) {
+    for (const [path, { bytes, mode }] of files) {
       const target = join(root, path);
       await mkdir(dirname(target), { recursive: true, mode: 0o700 });
-      await writeFile(target, bytes, { flag: 'wx', mode: 0o600 });
+      await writeFile(target, bytes, { flag: 'wx', mode });
     }
     const { skills: [skill] } = loadSkillsFromDir({ dir: root, source: 'shop-advisor' });
     if (!skill) throw new Error('无法加载此技能，请检查压缩包里的技能说明。');

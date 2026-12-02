@@ -1,5 +1,6 @@
 import type { actionFor, Call, Report } from './demo';
-import type { Context } from './orders';
+import type { ActionRecord } from './evolution';
+import type { Context, Dimension } from './orders';
 
 export type TraceCall = Omit<Call, 'id' | 'status' | 'output'> & {
   id: string;
@@ -21,7 +22,11 @@ export type AnalysisRound = {
   insight?: Report['insight'];
   action?: Pick<ReturnType<typeof actionFor>, 'title' | 'type' | 'detail'>;
   followUp?: string;
-  drafts?: { id: string; title: string }[];
+  registered?: boolean;
+  engine?: 'pi';
+  available?: Dimension[];
+  actionHistory?: ActionRecord[];
+  drafts?: { id: string; title: string; experience?: boolean }[];
   notice?: string;
 };
 
@@ -46,4 +51,15 @@ export function finishTraceCalls(calls: TraceCall[], cancelled: boolean) {
 
 export function latestMatching<T>(items: readonly T[] | undefined, matches: (item: T) => boolean) {
   return items?.slice().reverse().find(matches);
+}
+
+export function showTrace(roundId: string, callId?: string) {
+  const section = document.getElementById(`analysis-round-${roundId}`);
+  if (!(section instanceof HTMLDetailsElement)) return;
+  section.open = true;
+  const call = callId && (document.getElementById(`analysis-call-${callId}`) ?? document.getElementById(`analysis-action-${callId}`));
+  if (call instanceof HTMLDetailsElement) call.open = true;
+  const target = (call || section).querySelector('summary');
+  target?.focus({ preventScroll: true });
+  target?.scrollIntoView({ block: 'nearest' });
 }

@@ -1,3 +1,4 @@
+import type { ActionDecision, ActionPlan, ExperienceUse, RecallCandidate } from './evolution';
 import type { SemanticSnapshot } from './semantics';
 import { datesIn, formatMetric, formatRange, incompleteNotice, isComparable, percentChange, queryBreakdown, queryMetrics, shiftDate, slotLabel, timeSlots, type Context, type Dataset, type DetailRow, type Dimension, type Order, type Scene, type Summary } from './orders';
 
@@ -8,7 +9,6 @@ const salesWeeks = [[64, 77, 70, 62, 67, 74, 70], [67, 76, 70, 63, 66, 75, 68], 
 const laterOrders = [55, 62, 59, 51, 60, 61, 58];
 const quieterOrders = [58, 69, 63, 53, 65, 57, 61];
 const usualTicket = [3440, 3520, 3450, 3310, 3480, 3420, 3490];
-const lowerTicket = [2920, 3000, 2970, 2880, 2990, 2920, 2950];
 const usualAfternoon = [24, 29, 27, 23, 26, 28, 26];
 const quieterAfternoon = [16, 20, 20, 15, 18, 16, 19];
 const demoDatasets = new Map<Scene, Dataset>();
@@ -20,18 +20,19 @@ export function demoDataset(scene: Scene): Dataset {
     const changed = weekIndex === salesWeeks.length - 1;
     const fewerOrders = changed && scene !== 'ticket';
     const reducedTicket = changed && scene === 'ticket';
-    const count = scene === 'channel' && changed ? laterOrders[index] : fewerOrders ? quieterOrders[index] : baseOrders;
+    const count = scene === 'channel' && changed ? laterOrders[index] : fewerOrders ? quieterOrders[index] : reducedTicket ? usualOrders[index] : baseOrders;
     const afternoon = fewerOrders ? quieterAfternoon[index] : usualAfternoon[index];
     const remaining = count - afternoon;
     const morning = Math.round(remaining * 0.45);
     const evening = Math.round(remaining * 0.14);
     const bundles = Math.round(count * (reducedTicket ? 0.17 : 0.36));
     const date = shiftDate(range.start, weekIndex * 7 + index);
+    const targetCents = quieterOrders[index] * usualTicket[index];
     return Array.from({ length: count }, (_, row) => {
       const minute = row < morning ? 570 : row < remaining - evening ? 750
         : row < count - evening ? (changed && scene === 'missing' ? null : 930) : 1110;
       return {
-        id: `${date}-${row}`, date, minute, revenueCents: reducedTicket ? lowerTicket[index] : usualTicket[index],
+        id: `${date}-${row}`, date, minute, revenueCents: reducedTicket ? Math.floor(targetCents / count) + Number(row < targetCents % count) : usualTicket[index],
         channel: (scene === 'channel' ? row < Math.ceil(usualOrders[index] / 3) : (row + index) % 3 === 0) ? (scene === 'orders' && row % 2 === 0 ? '平台外送' : '外卖') : '门店',
         type: (row + index * 7) % count < bundles ? 'bundle' : 'single',
       };
@@ -47,6 +48,9 @@ export type Call = {
   requested?: Record<string, unknown>;
   experience?: SemanticSnapshot['entries'][number]['entry'];
   retryOf?: string;
+  uses?: ExperienceUse[];
+  recallChecked?: boolean;
+  requestSource?: 'rules';
   tool: 'query_metrics' | 'query_breakdown' | 'review_action' | 'read_skill_file' | 'ask_user' | 'read_business_context' | 'propose_memory' | 'query_workbook';
   label: string;
   status: 'ok' | 'missing' | 'error';
@@ -124,7 +128,8 @@ export function analyze(dataset: Dataset, context: Context, retry?: Report, sema
   const rows = simulateFailure ? [] : queryBreakdown(dataset, context, summary, dimension);
   const detailStatus = simulateFailure ? 'error' : !rows.length || !isComparable(summary) ? 'missing' : 'ok';
   const detail: Call = {
-    tool: 'query_breakdown', label: '明细查询', status: detailStatus, input: { ...context, dimension, measure: 'orders' },
+    tool: 'query_breakdown', label: '明细查询', status: detailStatus, requestSource: 'rules', requested: { dimension: retry?.dimension ?? selectDimension(context, summary), measure: 'orders' }, input: { ...context, dimension, measure: 'orders' },
+    recallChecked: !retry,
     experience: !retry && semantics?.entries.find(({ entry }) => entry.kind === 'diagnosis' && entry.dimension === dimension)?.entry || undefined,
     output: simulateFailure ? { code: 'DEMO_QUERY_TIMEOUT', message: '查询超时，请重试。' } : { rows, available: rows.length > 0, coverage: summary.coverage },
   };
@@ -140,7 +145,7 @@ export const actionStatuses = { planned: '计划执行', done: '已执行', skip
 export type ActionStatus = keyof typeof actionStatuses;
 export type Confirmation = 'stockout' | 'stock-ok';
 
-export function actionFor(report: Report, confirmation?: Confirmation) {
+function baseAction(report: Report, confirmation?: Confirmation): ActionPlan {
   if (!isComparable(report.summary)) {
     return { type: '先核查', title: '补齐可比日期的订单', detail: '核对收银系统的导出日期，补齐待确认的日期后重新比较。', when: '重新导入并确认覆盖后', watch: '营业额和订单量' };
   }
@@ -150,15 +155,12 @@ export function actionFor(report: Report, confirmation?: Confirmation) {
   if (report.dimension === 'product_mix') {
     return { type: '先核查', title: '核对组合单的陈列与供给', detail: '检查点心是否按时上架，以及菜单和收银台是否仍有组合推荐。', when: '接下来 3 个可比营业日', watch: '组合订单占比' };
   }
-  if (report.dimension !== 'time_slot' || !report.insight.series) {
+  if (report.dimension === 'channel' && report.insight.series && !confirmation && report.insight.series.current < report.insight.series.previous) {
+    const channel = report.insight.series.label.replace(/订单量$/, '');
+    return { type: '先核查', title: `核对${channel}渠道的订单变化`, detail: `对照两期的${channel}接单记录、营业安排和活动变化，核实订单减少的原因。`, when: '核对两期记录后', watch: `${channel}订单量` };
+  }
+  if (!report.insight.series || (report.dimension !== 'time_slot' && report.dimension !== 'channel')) {
     return { type: '先核查', title: '核对接单和营业安排', detail: '回看所选周期的营业时间和各渠道接单记录，确认是否出现暂停营业或下架。', when: '下一个可比周期结束后', watch: '分项订单量' };
-  }
-  const recalled = report.semantics?.entries.find(({ entry }) => entry.kind === 'action' && entry.target === (confirmation === 'stockout' ? '提前售罄' : confirmation === 'stock-ok' ? '库存正常' : ''));
-  if (recalled?.entry.positive && confirmation === 'stockout') {
-    return { type: '小范围试做', title: recalled.entry.alias!, detail: recalled.entry.description, when: '试做 3 个可比营业日后', watch: '时段订单量、售罄时间与损耗' };
-  }
-  if (recalled && !recalled.entry.positive) {
-    return { type: '先核查', title: '核对上次行动未达预期的条件', detail: recalled.entry.description, when: '核对备货和损耗记录后', watch: '时段订单量、售罄时间与损耗' };
   }
   if (confirmation === 'stockout') {
     return { type: '小范围试做', title: '在下滑时段前小批量补货', detail: `接下来 3 个可比营业日，少量补齐提前售罄的商品，记录售罄时间和剩余件数。${report.semantics?.entries.some(({ entry }) => entry.kind === 'constraint' && /每天只能安排一次补货/.test(entry.description)) ? '使用当天唯一一次补货。' : ''}`, when: '试做 3 个可比营业日后', watch: '时段订单量、售罄时间与损耗' };
@@ -167,6 +169,44 @@ export function actionFor(report: Report, confirmation?: Confirmation) {
     return { type: '先核查', title: '核对该时段的外卖接单状态', detail: '检查是否有暂停接单、缩短营业时间或临时下架的情况。', when: '核对接单记录后', watch: '时段订单量' };
   }
   return { type: '先核查', title: '核对热销单品的售罄时间', detail: '查看订单下滑时段的库存记录，确认热销单品是否经常提前售罄。', when: '记录接下来 3 个可比营业日', watch: '时段订单量和售罄时间' };
+}
+
+export function actionDecision(report: Report, reason?: Confirmation, matched: RecallCandidate[] = []): ActionDecision {
+  const defaultAction = baseAction(report, reason);
+  const eligible = Boolean(reason && report.detailStatus === 'ok' && defaultAction.title !== baseAction(report).title);
+  const selected = eligible ? matched.find(({ status, entry }) => status === 'matched'
+    && (!entry.positive || reason === 'stockout')
+    && (entry.positive || !entry.actionKey || entry.actionKey === defaultAction.title)) : undefined;
+  let actual = defaultAction;
+  if (selected?.entry.positive) {
+    actual = { ...defaultAction, title: selected.entry.alias!, detail: selected.entry.description };
+  } else if (selected) {
+    actual = { ...defaultAction, type: '先核查', title: '核对上次行动未达预期的条件',
+      detail: `先核对「${selected.entry.alias}」的执行条件。 ${selected.entry.description}`, when: '核对执行和额外成本后' };
+  }
+  const candidates = matched.map((item): RecallCandidate => {
+    if (item === selected) return { ...item, status: 'adopted', reason: item.entry.positive ? '符合已核实原因与门店约束，优先沿用达标做法。' : '相同动作曾未达预期，先复核执行条件。' };
+    if (item.status === 'skipped') return item;
+    return { ...item, status: 'skipped', reason: eligible ? '没有影响这次行动排序。' : '当前证据所支持的下一步是核查。' };
+  });
+  return { reason, defaultAction, actual, candidates, adopted: selected?.entry.id };
+}
+
+export function actionFor(report: Report, confirmation?: Confirmation): ActionPlan {
+  return actionDecision(report, confirmation, (report.semantics?.entries ?? []).filter(({ entry }) => entry.kind === 'action')
+    .map(({ entry }) => ({ entry, status: 'matched', reason: '' }))).actual;
+}
+
+export function demoReviewDataset(context: Context) {
+  const scene = context.datasetId.slice('demo-'.length) as Scene;
+  const original = demoDataset(scene);
+  const dates = { start: shiftDate(range.end, 1), end: shiftDate(range.end, 7) };
+  const orders = datesIn(dates).flatMap((date, day) => Array.from({ length: [67, 78, 73, 65, 72, 75, 69][day] }, (_, row): Order => ({
+    id: `review-${date}-${row}`, date, minute: row < [20, 23, 22, 19, 24, 23, 21][day] ? 930 : 570,
+    revenueCents: 3450, channel: (row + day) % 3 === 0 ? '外卖' : '门店', type: row % 4 === 0 ? 'bundle' : 'single',
+  })));
+  const dataset: Dataset = { ...original, id: `${original.id}-follow-up`, range: dates, completeDates: datesIn(dates), orders };
+  return dataset;
 }
 
 export function reviewAction(report: Report): { text: string; call: Call } {

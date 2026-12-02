@@ -1,10 +1,11 @@
-import type { Confirmation } from './demo';
+import type { ActionRecord, DraftSave, ExperienceChange, ExperienceDraft, ExperienceUse, Feedback, FeedbackRequest, ReviewInput, ReviewPlan, RoundEvolution } from './evolution';
+import type { Call, Confirmation, Report } from './demo';
 import { getClientId } from './piApi';
 import type { Context, Dataset } from './orders';
 import { normalizationVersion, type DataScope, type DatasetBinding, type EntryInput, type EntrySource, type SemanticEntry, type SemanticSnapshot, type SemanticStore, type SemanticWorkspace } from './semantics';
 
 export class SemanticRequestError extends Error {
-  constructor(message: string, readonly latest?: SemanticEntry | SemanticStore) { super(message); }
+  constructor(message: string, readonly latest?: SemanticEntry | SemanticStore | Feedback | ExperienceDraft | ActionRecord) { super(message); }
 }
 
 async function request<T>(action: string, body: object, signal?: AbortSignal): Promise<T> {
@@ -36,3 +37,28 @@ export const proposeMemory = (input: EntryInput, source: EntrySource & { context
 
 export const matchAction = (taskId: string, contextId: string, confirmation: Confirmation) =>
   request<SemanticSnapshot>('action', { taskId, contextId, confirmation });
+
+export const analyzeRound = (taskId: string, roundId: string, title: string, dataset: Dataset, context: Context, expression: string, retryRoundId: string | undefined, signal: AbortSignal) =>
+  request<{ snapshot: SemanticSnapshot; report?: Report; newCalls?: Call[] }>('analyze-round', { taskId, roundId, title, dataset, context, expression, retryRoundId }, signal);
+export const getRoundEvolution = (taskId: string, roundId: string) => request<RoundEvolution | null>('evolution-round', { taskId, roundId });
+export const saveFeedback = (body: FeedbackRequest) => request<Feedback>('feedback', body);
+export const getFeedbackHistory = (storeId: string, id: string) => request<Feedback[]>('feedback-history', { storeId, id });
+export const generateExperience = (feedback: Feedback, modelId?: string, manual = false) =>
+  request<ExperienceDraft>('generate-experience', { id: feedback.id, version: feedback.version, modelId, method: manual ? 'manual' : undefined });
+export const saveExperience = (body: DraftSave) => request<ExperienceDraft>('save-experience', body);
+export const changeExperience = (body: ExperienceChange) => request<SemanticEntry>('experience-status', body);
+export const getExperienceDraft = (storeId: string, id: string) => request<ExperienceDraft | null>('experience-draft', { storeId, id });
+export const getExperienceUses = (storeId: string, id: string) => request<ExperienceUse[]>('experience-uses', { storeId, id });
+export const rateExperience = (use: ExperienceUse, helpful: boolean) =>
+  request<ExperienceUse>('rate-experience', { taskId: use.taskId, roundId: use.roundId, id: use.id, helpful });
+export const chooseAction = (taskId: string, roundId: string, reason: Confirmation) =>
+  request<ActionRecord>('choose-action', { taskId, roundId, reason });
+export const saveActionStatus = (taskId: string, roundId: string, action: ActionRecord, status: ActionRecord['status'], executedOn?: string) =>
+  request<ActionRecord>('set-action', { taskId, roundId, id: action.id, version: action.version, status, executedOn });
+export const reviewActionRecord = (taskId: string, roundId: string, action: ActionRecord, input: ReviewInput) =>
+  request<ActionRecord>('review-action', { taskId, roundId, id: action.id, version: action.version, input });
+
+export const getExperienceRating = (ids: string[]) => request<Record<string, boolean>>('experience-ratings', { ids });
+
+export const planActionReview = (taskId: string, roundId: string, action: ActionRecord, input: ReviewPlan) =>
+  request<ActionRecord>('plan-review', { taskId, roundId, id: action.id, version: action.version, input });

@@ -1,12 +1,12 @@
-import { ArrowLeft, FileSpreadsheet, LayoutDashboard, Pencil, Plus, Trash2, Upload } from 'lucide-react';
+import { ArrowLeft, FileSpreadsheet, LayoutDashboard, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { defaultBoard, type SavedBoard } from './boardLibrary';
 import type { Dataset } from './orders';
 
-export function DashboardLibrary({ boards, active, imports, presetDatasetId, close, create, edit, remove, onImport }: {
+export function DashboardLibrary({ boards, active, imports, presetDatasetId, close, create, edit, remove }: {
   boards: SavedBoard[]; active: string; imports: Dataset[]; presetDatasetId?: string;
   close: () => void; create: (name: string, copyPreset: boolean) => void; edit: (id: string) => void;
-  remove: (id: string) => void; onImport: (id: string, trigger: HTMLElement) => void;
+  remove: (id: string) => void;
 }) {
   const [creation, setCreation] = useState<'new' | 'copy'>();
   const [name, setName] = useState('');
@@ -67,13 +67,12 @@ export function DashboardLibrary({ boards, active, imports, presetDatasetId, clo
           <p className="board-card-source"><FileSpreadsheet size={15} aria-hidden="true" /><span>{filename ?? (board.datasetId ? '找不到已绑定的订单文件' : '演示数据')}</span></p>
           {!preset && !board.plan && <p className="board-card-status">待配置图表</p>}
           <div className="board-card-actions">
-            <button type="button" className="button button-outline"
-              onClick={(event) => preset ? openCreation(true, event.currentTarget) : edit(board.id)}>
-              <Pencil size={15} aria-hidden="true" />{preset ? '编辑副本' : '编辑'}
+            <button type="button" className="button button-outline" onClick={() => edit(board.id)}>
+              <Pencil size={15} aria-hidden="true" />编辑
             </button>
-            <button type="button" className="button button-outline" onClick={(event) => onImport(board.id, event.currentTarget)}>
-              <Upload size={15} aria-hidden="true" />导入文件
-            </button>
+            {preset && <button type="button" className="button button-outline" onClick={(event) => openCreation(true, event.currentTarget)}>
+              编辑副本
+            </button>}
             {!preset && <button type="button" className="text-button board-card-delete" onClick={(event) => {
               previousTrigger.current = event.currentTarget;
               setDeleting(board);

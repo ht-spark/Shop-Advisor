@@ -1,3 +1,4 @@
+import type { RecallCandidate } from './evolution';
 import { includesDate, metricDefinitions, slotBounds, type Context, type DateRange, type Dimension, type Metric, type Scene, type SemanticRules, type TimeSlot } from './orders';
 
 export type DataScope = 'demo' | 'business';
@@ -9,17 +10,20 @@ export type EntryInput = {
   unit?: string; dataFields?: string;
   verified?: boolean; start?: string; end?: string; startTime?: string; endTime?: string;
   target?: string; alias?: string; channel?: string; metric?: Metric; direction?: 'down' | 'up';
-  dimension?: Dimension; exception?: string; positive?: boolean; completed?: boolean;
+  dimension?: Dimension; exception?: string; positive?: boolean; completed?: boolean; constraints?: string[]; actionKey?: string;
 };
-export type EntrySource = { taskId: string; datasetId: string; title: string; evidence: string[] };
-export type SemanticEntry = EntryInput & { id: string; storeId: string; version: number; updatedAt: string; source?: EntrySource; origin?: 'demo' | 'owner' | 'task' };
+export type EntrySource = { taskId: string; datasetId: string; title: string; evidence: string[]; roundId?: string; feedbackId?: string; feedbackVersion?: number };
+export type SemanticEntry = EntryInput & {
+  id: string; storeId: string; version: number; updatedAt: string; source?: EntrySource; origin?: 'demo' | 'owner' | 'task'; draftState?: 'pending' | 'review';
+  deletedAt?: string; rejectedAt?: string;
+};
 export type DatasetBinding = { datasetId: string; storeId: string; label: string; normalizationVersion: string; boundAt: string };
 export type SemanticWorkspace = { stores: SemanticStore[]; store?: SemanticStore; binding?: DatasetBinding; entries: SemanticEntry[] };
 export type SemanticMatch = { entry: SemanticEntry; intersections?: { current?: DateRange; previous?: DateRange } };
 export type SemanticSnapshot = {
   id: string; context: Context; metricVersion: string; storeVersion?: number; available: Dimension[]; entries: SemanticMatch[];
   issues: { field: 'metric' | 'channel' | 'time' | 'schedule'; message: string; options: string[] }[];
-  firstDimension?: Dimension;
+  firstDimension?: Dimension; diagnosisRecall?: RecallCandidate[];
 };
 export const entryKinds: Record<EntryKind, string> = {
   knowledge: '门店术语', metric_definition: '门店指标口径', schedule: '营业安排', slot: '常用时段', channel: '渠道别名', product: '商品别名',
@@ -28,7 +32,15 @@ export const entryKinds: Record<EntryKind, string> = {
 export const entryStatuses: Record<EntryStatus, string> = { pending: '待确认', enabled: '已启用', disabled: '已停用' };
 export const profileKinds: EntryKind[] = ['schedule', 'slot', 'channel', 'product', 'constraint'];
 export const memoryKinds: EntryKind[] = ['fact', 'event', 'follow_up', 'diagnosis', 'action'];
+export const experienceKinds: EntryKind[] = ['diagnosis', 'action'];
+export const experienceStatuses = { ...entryStatuses, pending: '待审核', review: '待复核', rejected: '已驳回', deleted: '已删除' };
 export const normalizationVersion = 'orders-v2';
+
+export function experienceStatus(entry: SemanticEntry) {
+  if (entry.deletedAt) return 'deleted';
+  if (entry.rejectedAt) return 'rejected';
+  return entry.draftState ?? entry.status;
+}
 
 export const industryEntries = [
   { id: 'coffee', title: '咖啡店经营', description: '观察订单量和客单价的变化，再检查时段、渠道和组合单结构。营业安排、售罄或推广变化需要结合门店记录核实。' },

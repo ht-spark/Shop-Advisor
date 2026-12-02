@@ -6,6 +6,7 @@ import { skillArchiveType } from './skillPackage';
 import { attachmentTextLimit, dashboardAttachmentFormats, documentFormats, documentSizeLimit, isDocumentFormat } from './attachmentFormats';
 import type { DashboardCatalog, DashboardPlan } from './dashboardPlan';
 import { analysisMessageText } from './analysisCopy';
+import type { NativeEvent } from '../nativeWorkspace';
 
 export type ModelConfig = GenerationOptions & { endpoint: string; model: string; vision: boolean; protocol: ModelProtocol };
 export type SavedModel = ModelConfig & { id: string; hasKey: boolean };
@@ -59,7 +60,7 @@ export async function piStatus(action = 'status', body: object = {}): Promise<Pi
   return (await request(action, body)).json();
 }
 
-export function streamPi(body: { id: string; taskId: string; explicit?: boolean; modelId: string; thinkingLevel?: ThinkingLevel; history: PiHistory; prompt: string; dataset: Dataset; context: Context; attachments: PiAttachment[]; skill?: string; retry?: Report; resume?: PiClarification }, onEvent: (event: PiEvent) => void, signal: AbortSignal) {
+export function streamPi(body: { id: string; taskId: string; roundId?: string; previousRoundId?: string; retryRoundId?: string; explicit?: boolean; modelId: string; thinkingLevel?: ThinkingLevel; history: PiHistory; prompt: string; dataset: Dataset; context: Context; attachments: PiAttachment[]; skill?: string; retry?: Report; resume?: PiClarification }, onEvent: (event: PiEvent) => void, signal: AbortSignal) {
   return streamEvents('chat', body, onEvent, signal);
 }
 
@@ -68,27 +69,43 @@ export function streamDashboard(body: DashboardRequest, onEvent: (event: Dashboa
 }
 
 async function streamEvents<Event extends PiEvent | DashboardEvent>(action: string, body: object, onEvent: (event: Event) => void, signal: AbortSignal) {
+  let finished = false;
+  await streamJson<Event>(action, body, (event) => {
+    if (event.type === 'error') throw new Error(analysisMessageText(event.message));
+    if (event.type === 'notice') event.message = analysisMessageText(event.message);
+    if (event.type === 'done') finished = true;
+    onEvent(event);
+  }, signal);
+  if (!finished) throw new Error('与分析服务的连接已中断，请重试。');
+}
+
+export function streamNativeAgent(body: { cols: number; rows: number; modelId?: string; thinkingLevel?: ThinkingLevel },
+  onEvent: (event: NativeEvent) => void, signal: AbortSignal) {
+  return streamJson('native-start', body, onEvent, signal);
+}
+
+export async function updateNativeAgent(action: 'input' | 'resize', body: object, signal: AbortSignal) {
+  await request(`native-${action}`, body, signal);
+}
+
+export async function uploadNativeFile(id: string, file: File, signal: AbortSignal): Promise<{ path: string }> {
+  const search = new URLSearchParams({ id, name: file.name });
+  return (await request(`native-upload?${search}`, file, signal, 'application/octet-stream')).json();
+}
+
+async function streamJson<Event>(action: string, body: object, onEvent: (event: Event) => void, signal: AbortSignal) {
   const response = await request(action, body, signal);
   const reader = response.body?.pipeThrough(new TextDecoderStream()).getReader();
   if (!reader) throw new Error('助手暂未返回内容，请重试。');
   let buffer = '';
-  let finished = false;
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       const lines = (buffer + value).split('\n');
       buffer = lines.pop() ?? '';
-      for (const line of lines) {
-        if (!line) continue;
-        const event: Event = JSON.parse(line);
-        if (event.type === 'error') throw new Error(analysisMessageText(event.message));
-        if (event.type === 'notice') event.message = analysisMessageText(event.message);
-        if (event.type === 'done') finished = true;
-        onEvent(event);
-      }
+      for (const line of lines) if (line) onEvent(JSON.parse(line) as Event);
     }
-    if (!finished) throw new Error('与分析服务的连接已中断，请重试。');
   } finally {
     await reader.cancel().catch(() => {});
   }

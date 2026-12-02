@@ -40,7 +40,7 @@ try {
   const desktop = join(source, 'desktop');
   const { name, version, dependencies } = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
   const runtimeDependencies = Object.fromEntries(
-    ['@earendil-works/pi-coding-agent', '@earendil-works/pi-schema', 'mammoth', 'unpdf', 'xlsx', 'yauzl'].map((name) => [name, dependencies[name]]),
+    ['@earendil-works/pi-coding-agent', '@earendil-works/pi-schema', 'mammoth', 'node-pty', 'unpdf', 'xlsx', 'yauzl'].map((name) => [name, dependencies[name]]),
   );
   await mkdir(desktop, { recursive: true });
   await Promise.all([
@@ -50,6 +50,7 @@ try {
     symlink(join(root, 'node_modules'), join(source, 'node_modules'), 'dir'),
     cp(join(root, 'dist'), join(source, 'dist'), { recursive: true }),
     copyFile(join(root, 'desktop', 'main.mjs'), join(desktop, 'main.mjs')),
+    copyFile(join(root, 'nativeModelExtension.mjs'), join(desktop, 'nativeModelExtension.mjs')),
     build({
       entryPoints: [join(root, 'piServer.ts')],
       outfile: join(desktop, 'pi-handler.mjs'),
@@ -70,7 +71,7 @@ try {
     arch: process.arch,
     electronVersion,
     download: { cacheRoot: join(root, 'node_modules', '.cache', 'shop-advisor-electron') },
-    asar: true,
+    asar: { unpackDir: 'node_modules/node-pty/**' },
     ignore: [/\/node_modules\/\.cache(?:\/|$)/],
     icon: await createIcon(work),
     afterExtract: [async ({ buildPath }) => {

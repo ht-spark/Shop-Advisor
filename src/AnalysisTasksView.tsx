@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type Ref } from 'react';
-import { Database, Ellipsis, MessageSquare, PanelLeftClose, Pencil, Plus, Trash2 } from 'lucide-react';
+import { BookOpen, Database, Ellipsis, MessageSquare, PanelLeftClose, Pencil, Plus, Trash2 } from 'lucide-react';
 import { taskTitle, type AnalysisTask } from './analysisTasks';
 import type { AnalysisState } from './useAnalysis';
 
@@ -51,9 +51,10 @@ function TaskRow({ task, current, running, disabled, select, manage }: {
   );
 }
 
-export function TaskSidebar({ flow, hidden, reading, close, create, select, manage, newTaskButton, openSemantics, semanticsOpen }: {
+export function TaskSidebar({ flow, hidden, reading, close, create, select, manage, newTaskButton, openSemantics, openExperience, workspace }: {
   flow: AnalysisState; hidden: boolean; reading: boolean; close: () => void; create: () => void;
-  select: (id: string) => void; manage: (operation: TaskOperation) => void; newTaskButton: Ref<HTMLButtonElement>; openSemantics: () => void; semanticsOpen: boolean;
+  select: (id: string) => void; manage: (operation: TaskOperation) => void; newTaskButton: Ref<HTMLButtonElement>;
+  openSemantics: () => void; openExperience: () => void; workspace?: 'experience' | 'semantics';
 }) {
   return (
     <aside id="analysis-tasks" className="analysis-sidebar" aria-label="分析任务" hidden={hidden} onKeyDown={(event) => {
@@ -73,15 +74,20 @@ export function TaskSidebar({ flow, hidden, reading, close, create, select, mana
         {flow.tasks.length === 0 ? <p className="task-history-empty">发送消息后，分析任务会出现在这里。</p> : (
           <ul className="task-list" onScroll={(event) => event.currentTarget.querySelector<HTMLElement>('.task-menu:popover-open')?.hidePopover()}>
             {flow.tasks.map((task) => (
-              <TaskRow key={task.id} task={task} current={!semanticsOpen && flow.task?.id === task.id} running={Boolean(flow.activities[task.id])} disabled={reading} select={select} manage={manage} />
+              <TaskRow key={task.id} task={task} current={!workspace && flow.task?.id === task.id} running={Boolean(flow.activities[task.id])} disabled={reading} select={select} manage={manage} />
             ))}
           </ul>
         )}
       </section>
       {flow.storageError && <p className="task-storage-error" role="status">本机暂时无法保存记录。</p>}
-      <div className="task-semantic-footer"><button type="button" className="button task-semantic-entry" aria-pressed={semanticsOpen} onClick={openSemantics}>
-        <Database size={16} aria-hidden="true" />业务背景与记忆管理
-      </button></div>
+      <nav className="task-semantic-footer" aria-label="分析资料">
+        <button type="button" className="button task-semantic-entry" aria-current={workspace === 'experience' ? 'page' : undefined} onClick={openExperience}>
+          <BookOpen size={16} aria-hidden="true" />经验库
+        </button>
+        <button type="button" className="button task-semantic-entry" aria-current={workspace === 'semantics' ? 'page' : undefined} onClick={openSemantics}>
+          <Database size={16} aria-hidden="true" />业务背景与记忆管理
+        </button>
+      </nav>
     </aside>
   );
 }

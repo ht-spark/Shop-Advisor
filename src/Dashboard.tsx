@@ -37,7 +37,9 @@ export default function Dashboard({ summary, headingRef, pickMetric, onAnalyze, 
   const [hasUnsavedEdits, setHasUnsavedEdits] = useState(false);
   const manageTrigger = useRef<HTMLButtonElement>(null);
   const activeId = activeBoard?.id ?? defaultBoard;
-  const editing = mode === 'editor' && editorId === activeId ? activeBoard : undefined;
+  const editing = mode === 'editor' && editorId === activeId
+    ? activeBoard ?? { id: defaultBoard, name: '默认预设', datasetId: presetDatasetId }
+    : undefined;
   const preset = defaultPlan(context.metric, dimension);
   const { metric, filters } = context;
   const comparable = isComparable(summary);
@@ -62,7 +64,7 @@ export default function Dashboard({ summary, headingRef, pickMetric, onAnalyze, 
   }
 
   function savePlan(plan: DashboardPlan) {
-    if (!editing) return '找不到要保存的看板。';
+    if (!activeBoard || !editing) return '找不到要保存的看板。';
     try {
       const nextPeriod = planPeriod(plan, period);
       if (plan.dates && (plan.dates.start < dataset.range.start || plan.dates.end > dataset.range.end)) throw new Error('所选日期超出当前订单范围。');
@@ -84,16 +86,24 @@ export default function Dashboard({ summary, headingRef, pickMetric, onAnalyze, 
         setEditorId(onCreate(name, copyPreset ? activeBoard ? defaultPlan('revenue', 'day') : preset : undefined));
         setMode('editor');
       }}
-      edit={openEditor} remove={onDelete} onImport={onImport} />;
+      edit={openEditor} remove={onDelete} />;
   }
 
   if (editing) {
     return <main id="workspace" className="workspace dashboard-workspace">
-      {missingDataset ? <section className="source-unavailable">
-        <h1 id="page-title" ref={headingRef} tabIndex={-1}>{editing.name}</h1>
-        <p>找不到这张看板的订单文件，请重新导入。</p>
-        <button type="button" className="button button-outline" onClick={(event) => onImport(editing.id, event.currentTarget)}>导入文件</button>
-        <button type="button" className="text-button" onClick={closeDesigner}>返回智能看板</button>
+      {editing.id === defaultBoard || missingDataset ? <section className="board-designer" aria-labelledby="page-title">
+        <header className="analysis-header board-designer-header">
+          <div className="board-editor-source">
+            <h1 id="page-title" ref={headingRef} tabIndex={-1}>{editing.name}</h1>
+            <p>{missingDataset ? '找不到这张看板的订单文件，请重新导入。' : dataset.source.kind === 'import' ? dataset.source.filename : '演示数据'}</p>
+          </div>
+          <div className="board-card-actions">
+            <button type="button" className="button button-outline" onClick={(event) => onImport(editing.id, event.currentTarget)}>
+              <Upload size={15} aria-hidden="true" />导入文件
+            </button>
+            <button type="button" className="text-button" onClick={closeDesigner}>返回智能看板</button>
+          </div>
+        </header>
       </section> : <DashboardDesigner key={`${dataset.id}:${editing.id}`} boardName={editing.name} dataset={dataset} context={context} rulesFor={rulesFor}
         preset={preset} initial={editing.plan} composerModels={composerModels} onSave={savePlan} onUnsavedChange={setHasUnsavedEdits}
         onImport={(trigger) => { if (canDiscardDraft()) onImport(editing.id, trigger); }}
@@ -108,10 +118,6 @@ export default function Dashboard({ summary, headingRef, pickMetric, onAnalyze, 
           <h1 id="page-title" tabIndex={-1} ref={headingRef}>{activeBoard?.name ?? '经营概览'}</h1>
           {!missingDataset && <p className="store-caption"><Store size={16} aria-hidden="true" />{context.storeName}</p>}
         </div>
-        <div className="board-toolbar-actions">
-          <button className="button button-outline" type="button" onClick={(event) => onImport(activeId, event.currentTarget)}>
-            <Upload size={15} aria-hidden="true" />导入文件</button>
-        </div>
       </div>
       <div className="board-toolbar board-toolbar-sticky">
         <div className="board-management" role="group" aria-label="看板管理">
@@ -123,7 +129,7 @@ export default function Dashboard({ summary, headingRef, pickMetric, onAnalyze, 
         </div>
         {!missingDataset && <DateControls dataset={dataset} context={context} period={period} pickPeriod={pickPeriod} />}
       </div>
-      {missingDataset ? <p role="status">{storageError ? '无法读取本机订单，请重新导入文件。' : '找不到这张看板的订单文件，请重新导入。'}</p> :
+      {missingDataset ? <p role="status">{storageError ? '无法读取本机订单。' : '找不到这张看板的订单文件。'}请在智能看板中编辑当前看板并重新导入。</p> :
         activeBoard && !activeBoard.plan ? <p role="status">这张看板还没有图表，可在智能看板中编辑。</p> : <>
       {(filters.channel || filters.timeSlot || missing) && <div className="scope-strip" aria-label="当前统计条件">
         {filters.channel && <span className="scope-filter">{filters.channel}</span>}

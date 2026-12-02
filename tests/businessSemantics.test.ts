@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { stripVTControlCharacters } from 'node:util';
 import { createSemantics, SemanticError } from '../businessSemantics';
 import { createPiHandler } from '../piServer';
-import { analyze, demoDataset, describeInsight, type Report } from '../src/demo';
+import type { ExperienceOperation, FeedbackContent, ReviewInput } from '../src/evolution';
+import type { NativeEvent } from '../nativeWorkspace';
+import { analyze, demoDataset, demoReviewDataset, describeInsight, type Report } from '../src/demo';
 import { allFilters, datasetOptions, isComparable, makeContext, queryBreakdown, queryMetrics, type Dataset } from '../src/orders';
-import { matchingMetrics, profileRules, type EntryInput, type SemanticSnapshot } from '../src/semantics';
+import { experienceStatus, matchingMetrics, normalizationVersion, profileRules, type EntryInput, type SemanticEntry, type SemanticSnapshot } from '../src/semantics';
 import { readDashboardAttachment, type DashboardAttachment, type DashboardEvent, type PiEvent } from '../src/piApi';
 import { defaultPlan, normalizePlanChannels, parseDashboardPlan, validatePlanOptions, type DashboardPlan } from '../src/dashboardPlan';
 import { boardLibraryKey, defaultBoard, linkBoardDataset, readBoardLibrary } from '../src/boardLibrary';
@@ -222,6 +225,84 @@ function assistantChunks(id: string, content: string | ToolRequest | ToolRequest
     .join('') + 'data: [DONE]\n\n';
 }
 
+test('原生工作区启动官方界面，调用模型和内置文件工具并保存会话', { timeout: 15_000 }, async (t) => {
+  const root = await testDirectory(t);
+  const controller = new AbortController();
+  t.after(() => controller.abort());
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]);
+  let filePath = '';
+  let authorization: string | undefined;
+  let toolResult = '';
+  const model = await listen(createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    authorization = request.headers.authorization;
+    const { messages } = JSON.parse(Buffer.concat(chunks).toString());
+    toolResult = messages.find((message: { role: string }) => message.role === 'tool')?.content ?? '';
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    response.end(assistantChunks(randomUUID(), toolResult ? 'Native model response' : { name: 'read', args: { path: filePath } }));
+  }), t);
+  const handler = createPiHandler(undefined, process.cwd(), root);
+  const host = await listen(createServer((req, res) => { void handler(req, res, () => res.writeHead(404).end()); }), t);
+  const headers = { 'Content-Type': 'application/json', 'X-Shop-Client': randomUUID(), Origin: host };
+  const post = (action: string, body: object, changes?: Record<string, string>) => fetch(`${host}/api/pi/${action}`, {
+    method: 'POST', headers: { ...headers, ...changes }, body: JSON.stringify(body), signal,
+  });
+  const saved = await post('save-model', { endpoint: model, model: 'test-local', protocol: 'openai-completions', apiKey: '!fixture$token' });
+  assert.ok(saved.ok, await saved.clone().text());
+  const { models } = await saved.json();
+  const modelId = models.find((item: { endpoint: string }) => item.endpoint === model).id;
+  const options = { cols: 110, rows: 30, modelId };
+  const rejected = await post('native-start', options, { Origin: 'https://unrelated.example' });
+  assert.equal(rejected.status, 403);
+
+  const started = await post('native-start', options);
+  assert.ok(started.ok, started.ok ? undefined : await started.text());
+  const lines = started.body!.pipeThrough(new TextDecoderStream()).getReader();
+  const events: NativeEvent[] = [];
+  let partial = '';
+  let terminal = '';
+  async function readUntil(stage: string, matches: () => boolean) {
+    while (!matches()) {
+      const { done, value } = await lines.read().catch((error) => {
+        throw new Error(`${stage}: ${stripVTControlCharacters(terminal).slice(-1000)}`, { cause: error });
+      });
+      assert.equal(done, false, terminal.slice(-1000));
+      const batch = (partial + value).split('\n');
+      partial = batch.pop() ?? '';
+      for (const line of batch) {
+        const item: NativeEvent = JSON.parse(line);
+        events.push(item);
+        if (item.type === 'output') terminal += item.data;
+      }
+    }
+  }
+  await readUntil('startup', () => /\x1b\]0;[^\x07]+ - workspace\x07/.test(terminal));
+  const ready = events[0];
+  assert.ok(ready?.type === 'ready');
+  const id = ready.id;
+  assert.equal((await post('native-input', { id, data: '/exit\r' }, { 'X-Shop-Client': randomUUID() })).status, 400);
+  assert.equal((await post('native-resize', { id, cols: 96, rows: 26 })).status, 200);
+  const filename = new URLSearchParams({ id, name: '测试资料.txt' });
+  const uploaded = await fetch(`${host}/api/pi/native-upload?${filename}`, {
+    method: 'POST', headers: { ...headers, 'Content-Type': 'application/octet-stream' }, body: 'Native attachment content', signal,
+  });
+  assert.ok(uploaded.ok, await uploaded.clone().text());
+  ({ path: filePath } = await uploaded.json());
+  const input = (data: string) => post('native-input', { id, data });
+  await input(`Please read the uploaded file ${filePath}\r`);
+  await readUntil('model reply', () => stripVTControlCharacters(terminal).includes('Native model response'));
+  assert.equal(authorization, 'Bearer !fixture$token');
+  assert.match(toolResult, /Native attachment content/);
+  await input('/quit\r');
+  await readUntil('exit', () => events.some((event) => event.type === 'exit' && event.code === 0));
+  const sessionDir = join(process.env.PI_CODING_AGENT_DIR!, 'sessions');
+  const journals = (await readdir(sessionDir, { recursive: true })).filter((name) => name.endsWith('.jsonl'));
+  const records = await Promise.all(journals.map((name) => readFile(join(sessionDir, name), 'utf8')));
+  const journal = records.find((record) => record.includes('Native model response'));
+  assert.ok(journal?.includes('Native attachment content'));
+});
+
 test('智能看板逐阶段生成，使用草稿继续调整并拦截缺少维度的方案', async (t) => {
   const root = await testDirectory(t);
   let requests = 0;
@@ -258,7 +339,8 @@ test('智能看板逐阶段生成，使用草稿继续调整并拦截缺少维�
   const headers = { 'Content-Type': 'application/json', 'X-Shop-Client': randomUUID() };
   const post = (action: string, body: object) => fetch(`${host}/api/pi/${action}`, { method: 'POST', headers, body: JSON.stringify(body) });
   const config = await post('save-model', { endpoint: model, model: 'test-local', protocol: 'openai-completions' });
-  const { models: [{ id: modelId }] } = await config.json();
+  const { models } = await config.json();
+  const modelId = models.find((item: { endpoint: string }) => item.endpoint === model).id;
   const { utils, write } = await import('xlsx');
   const workbook = utils.book_new();
   utils.book_append_sheet(workbook, utils.aoa_to_sheet([['营业额'], [30], [45]]), '参考指标');
@@ -359,6 +441,11 @@ test('看板与 Pi 的汇总一致，启用经验后 Pi 首项实际调用提前
     const chunks = [];
     for await (const chunk of request) chunks.push(chunk);
     const { messages } = JSON.parse(Buffer.concat(chunks).toString());
+    if (messages.some((message: { role: string; content: unknown }) => message.role === 'system' && JSON.stringify(message.content).includes('提炼经营经验草稿'))) {
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      response.end(assistantChunks(randomUUID(), JSON.stringify({ title: '先核对订单渠道', description: '先比较各渠道的两期订单，再核实变动渠道。' })));
+      return;
+    }
     const tools = messages.filter((message: { role: string }) => message.role === 'tool');
     const reply = tools.length === 0 ? { name: 'query_metrics', args: { metric: 'revenue', period: 'dashboard' } }
       : tools.length === 1 ? [
@@ -385,13 +472,14 @@ test('看板与 Pi 的汇总一致，启用经验后 Pi 首项实际调用提前
   };
   async function run(dataset: Dataset, context = makeContext(dataset, 7, 'revenue'), prompt = '请分析营业额变化。', retry?: Report) {
     const taskId = randomUUID();
-    const response = await post('/api/pi/chat', { id: randomUUID(), taskId, modelId, dataset, context, prompt, explicit: true, attachments: [], retry });
+    const roundId = randomUUID();
+    const response = await post('/api/pi/chat', { id: randomUUID(), taskId, roundId, modelId, dataset, context, prompt, explicit: true, attachments: [], retry });
     const body = await response.text();
     assert.ok(response.ok, body);
     const events = body.trim().split('\n').map((line) => JSON.parse(line) as PiEvent);
     const done = events.find((event) => event.type === 'done');
     assert.ok(done?.report, body);
-    return { taskId, report: done.report, events };
+    return { taskId, roundId, report: done.report, events };
   }
   const original = demoDataset('orders');
   const selected = makeContext(original, 7, 'revenue', { channel: '外卖', timeSlot: 'afternoon' });
@@ -406,13 +494,13 @@ test('看板与 Pi 的汇总一致，启用经验后 Pi 首项实际调用提前
   const before = await run(dataset);
   assert.equal(before.report.calls.find((call) => call.tool === 'query_breakdown')?.input.dimension, 'time_slot');
   const subject = await run(original);
-  const snapshot = subject.report.semantics!;
-  const draft = await semantic('propose', {
-    input: { kind: 'diagnosis', title: '先核对订单渠道', description: '核实库存正常，平台曾暂停接单。下次先比渠道。',
-      metric: 'revenue', dimension: 'channel', direction: 'down', status: 'pending', verified: true },
-    source: evidence(subject.taskId, snapshot),
-  });
-  await semantic('entry', { storeId: draft.storeId, id: draft.id, version: draft.version, input: { ...draft, status: 'enabled' } });
+  const source = await semantic('evolution-round', { taskId: subject.taskId, roundId: subject.roundId });
+  const feedback = await semantic('feedback', { requestId: randomUUID(), expectedVersion: 0, taskId: subject.taskId, roundId: subject.roundId, targetId: subject.roundId,
+    content: { kind: 'diagnosis', verdict: 'corrected', owner: { fact: '库存正常，外卖曾暂停。', basis: '店主已核对接单记录。' }, evidenceIds: [source.evidence[0].id], dimension: 'channel' } });
+  const draft = await semantic('generate-experience', { id: feedback.id, version: feedback.version, modelId });
+  assert.equal(draft.method, 'model');
+  assert.equal(draft.entry.title, '先核对订单渠道');
+  const published = await semantic('save-experience', { requestId: randomUUID(), storeId: draft.entry.storeId, draftId: draft.id, expectedVersion: draft.version, input: { ...draft.entry, status: 'enabled' } });
   const after = await run(dataset);
   assert.deepEqual(after.report.context.current, before.report.context.current);
   assert.deepEqual(after.report.context.previous, before.report.context.previous);
@@ -420,7 +508,7 @@ test('看板与 Pi 的汇总一致，启用经验后 Pi 首项实际调用提前
   const first = after.report.calls.find((call) => call.tool === 'query_breakdown');
   assert.equal(first?.input.dimension, 'channel');
   assert.equal(first?.requested?.dimension, 'time_slot');
-  assert.equal(first?.experience?.id, draft.id);
+  assert.equal(first?.experience?.id, published.memoryId);
   const breakdowns = after.events.flatMap((event) => event.type === 'call' && event.call.tool === 'query_breakdown' ? [event.call] : []);
   assert.equal(breakdowns.length, 2);
   assert.equal(new Set(breakdowns.map(({ id }) => id)).size, 2);
@@ -430,6 +518,9 @@ test('看板与 Pi 的汇总一致，启用经验后 Pi 首项实际调用提前
     assert.ok(started !== -1 && ended > started);
   }
   assert.equal(breakdowns[1].experience, undefined);
+  const evidenceOfUse = await semantic('evolution-round', { taskId: after.taskId, roundId: after.roundId });
+  assert.equal(evidenceOfUse.uses[0].status, 'adopted');
+  assert.equal(evidenceOfUse.uses[0].relatedId, first?.id);
   assert.equal(breakdowns[1].input.dimension, 'channel');
   assert.equal(first?.input.semanticContextId, after.report.semantics?.id);
   assert.notEqual(after.report.semantics?.id, before.report.semantics?.id);
@@ -448,4 +539,231 @@ test('看板与 Pi 的汇总一致，启用经验后 Pi 首项实际调用提前
   assert.notEqual(retryEvent.call.id, failed.id);
   assert.equal(retryEvent.call.status, 'ok');
   assert.deepEqual(retryEvent.call.input, failed.input);
+});
+
+function runRuleRound(db: ReturnType<typeof createSemantics>, scene: Dataset | Parameters<typeof demoDataset>[0], taskId = randomUUID(), retryRoundId?: string) {
+  const dataset = typeof scene === 'string' ? demoDataset(scene) : scene;
+  const roundId = randomUUID();
+  const scope = makeContext(dataset, 7, 'revenue');
+  const result = db.analyzeRound({ dataset, context: scope, title: '近 7 天营业额为什么下降？', taskId, roundId, retryRoundId });
+  assert.ok(result.report);
+  return { taskId, roundId, dataset, scope, ...result, report: result.report };
+}
+
+test('规则路径先查汇总，同跌幅按订单量与客单价分流，缺字段和查询失败保留原证据', (t) => {
+  const db = openDatabase(t);
+  const orders = runRuleRound(db, 'orders');
+  const ticket = runRuleRound(db, 'ticket');
+  const [a, b] = [orders.report.summary, ticket.report.summary];
+  assert.equal(a.current.revenue, b.current.revenue);
+  assert.equal(a.previous.revenue, b.previous.revenue);
+  assert.ok(a.current.orders! < a.previous.orders!);
+  assert.equal(b.current.orders, b.previous.orders);
+  assert.equal(orders.report.calls.find(({ tool }) => tool === 'query_breakdown')?.input.dimension, 'time_slot');
+  assert.equal(ticket.report.calls.find(({ tool }) => tool === 'query_breakdown')?.input.dimension, 'product_mix');
+  const missing = runRuleRound(db, 'missing');
+  assert.equal(missing.report.calls.find(({ tool }) => tool === 'query_metrics')?.status, 'ok');
+  assert.equal(missing.report.calls.find(({ tool }) => tool === 'query_breakdown')?.status, 'missing');
+  assert.match(missing.report.insight.body, /支付时间|支付时分/);
+  const failed = runRuleRound(db, 'failure');
+  const retry = runRuleRound(db, 'failure', failed.taskId, failed.roundId);
+  assert.equal(failed.report.calls.at(-1)?.status, 'error');
+  assert.equal(retry.newCalls?.length, 1);
+  assert.equal(retry.newCalls?.[0].retryOf, failed.report.calls.at(-1)?.id);
+  assert.equal(retry.newCalls?.[0].status, 'ok');
+  assert.equal(JSON.stringify(retry.newCalls?.[0].input), JSON.stringify(failed.report.calls.at(-1)?.input));
+});
+
+test('按轮次确认纠偏、版本冲突、重复提交、跨重启和撤回均保留本次的实际经历', async (t) => {
+  const path = join(await testDirectory(t), 'business-semantics.sqlite');
+  let db = createSemantics(path);
+  const before = runRuleRound(db, 'channel');
+  const learning = runRuleRound(db, 'orders');
+  const content: FeedbackContent = { kind: 'diagnosis', verdict: 'corrected', dimension: 'channel',
+    owner: { fact: '库存正常，外卖曾临时暂停。', basis: '核对了库存和外卖接单记录。',
+      event: { period: learning.scope.current, startTime: '14:00', endTime: '17:00', channel: '外卖' } },
+    evidenceIds: [learning.report.calls.find(({ tool }) => tool === 'query_breakdown')!.id!] };
+  const identifiers = { taskId: learning.taskId, roundId: learning.roundId, targetId: learning.roundId };
+  const body = { ...identifiers, content, expectedVersion: 0, requestId: randomUUID() };
+  assert.throws(() => db.evolution.saveFeedback({ ...body, content: { ...content, evidenceIds: [before.report.calls.at(-1)!.id!] } }), /只能引用本轮/);
+  const first = db.evolution.saveFeedback(body);
+  assert.deepEqual(db.evolution.saveFeedback(body), first);
+  assert.deepEqual(db.evolution.saveFeedback({ ...body, requestId: randomUUID() }), first);
+  const delayed = db.evolution.draftSeed(first.id, first.version);
+  const corrected = db.evolution.saveFeedback({ ...body, expectedVersion: first.version, content: { ...content, owner: { ...content.owner, basis: '店主再次核对日志。' } }, requestId: randomUUID() });
+  assert.throws(() => db.evolution.saveFeedback({ ...body, requestId: randomUUID() }), (error) => error instanceof SemanticError && error.status === 409);
+  const late = db.evolution.generateDraft(delayed, 'model', { title: '晚到的草稿' });
+  assert.equal(late.status, 'review');
+  assert.throws(() => db.evolution.saveDraft({ requestId: randomUUID(), storeId: first.storeId, draftId: late.id, expectedVersion: late.version, input: { ...late.entry, status: 'enabled' } }), /反馈已更新/);
+  const draft = db.evolution.generateDraft(db.evolution.draftSeed(corrected.id, corrected.version), 'template');
+  assert.equal(db.evolution.generateDraft(db.evolution.draftSeed(corrected.id, corrected.version), 'manual').id, draft.id);
+  const pending = runRuleRound(db, 'channel');
+  assert.equal(pending.report.dimension, 'time_slot');
+  const confirm = { requestId: randomUUID(), storeId: corrected.storeId, draftId: draft.id, expectedVersion: draft.version, input: { ...draft.entry, status: 'enabled' as const } };
+  const published = db.evolution.saveDraft(confirm);
+  assert.deepEqual(db.evolution.saveDraft(confirm), published);
+  db.close();
+
+  db = createSemantics(path);
+  t.after(() => db.close());
+  const recalled = runRuleRound(db, 'channel');
+  assert.deepEqual(recalled.report.context.current, before.report.context.current);
+  assert.deepEqual(recalled.report.context.previous, before.report.context.previous);
+  assert.deepEqual(recalled.report.context.filters, before.report.context.filters);
+  assert.equal(recalled.report.calls.at(-1)?.requested?.dimension, 'time_slot');
+  assert.equal(recalled.report.calls.at(-1)?.input.dimension, 'channel');
+  assert.deepEqual((recalled.report.calls.at(-1)?.output as { rows: unknown }).rows, [{ label: '门店', current: 238, previous: 330 }, { label: '外卖', current: 168, previous: 168 }]);
+  assert.equal(recalled.report.insight.title, '门店少了 92 单');
+  assert.match(db.evolution.roundData(recalled.taskId, recalled.roundId)!.actions[0].plan.title, /核对门店渠道/);
+  const use = recalled.report.calls.at(-1)!.uses![0];
+  assert.equal(use.status, 'adopted');
+  assert.equal(db.evolution.rate(recalled.taskId, recalled.roundId, use.id, true).helpful, true);
+  const memory = db.workspace('demo', recalled.dataset.id).entries.find(({ id }) => id === published.memoryId)!;
+  const disabled = db.saveEntry(memory.storeId, { ...memory, status: 'disabled' }, memory.id, memory.version);
+  assert.equal(runRuleRound(db, 'channel').report.dimension, 'time_slot');
+  const restored = db.saveEntry(memory.storeId, { ...disabled, status: 'enabled' }, memory.id, disabled.version);
+  assert.equal(runRuleRound(db, 'channel').report.calls.at(-1)?.uses?.[0].entry.version, restored.version);
+  const sameTask = runRuleRound(db, 'orders', learning.taskId);
+  const other = db.evolution.saveFeedback({ taskId: sameTask.taskId, roundId: sameTask.roundId, targetId: sameTask.roundId,
+    content: { ...content, owner: { ...content.owner, event: undefined }, evidenceIds: [] }, expectedVersion: 0, requestId: randomUUID() });
+  assert.notEqual(other.id, first.id);
+  const newDraft = db.evolution.generateDraft(db.evolution.draftSeed(other.id, 1), 'template');
+  const confirmMore = { ...confirm, draftId: newDraft.id, expectedVersion: newDraft.version, input: { ...newDraft.entry, status: 'enabled' as const } };
+  assert.throws(() => db.evolution.saveDraft({ ...confirmMore, requestId: randomUUID() }), /已有相同经验/);
+  db.evolution.saveDraft({ ...confirmMore, requestId: randomUUID(), merge: { id: memory.id, version: restored.version } });
+  db.evolution.saveFeedback({ ...identifiers, content: { kind: 'diagnosis', verdict: 'withdrawn' }, expectedVersion: corrected.version, requestId: randomUUID() });
+  assert.equal(runRuleRound(db, 'channel').report.dimension, 'channel');
+  db.evolution.saveFeedback({ taskId: sameTask.taskId, roundId: sameTask.roundId, targetId: sameTask.roundId,
+    content: { kind: 'diagnosis', verdict: 'withdrawn' }, expectedVersion: other.version, requestId: randomUUID() });
+  assert.equal(runRuleRound(db, 'channel').report.dimension, 'time_slot');
+  const history = db.evolution.memoryUses(memory.storeId, memory.id);
+  assert.ok(history.some((item) => item.id === use.id && item.entry.version === use.entry.version && item.helpful));
+  const inactive = db.workspace('demo', recalled.dataset.id).entries.find(({ id }) => id === memory.id)!;
+  assert.throws(() => db.saveEntry(inactive.storeId, { ...inactive, status: 'enabled' }, inactive.id, inactive.version), /反馈已变更/);
+});
+
+test('经验库审核、编辑、删除和恢复影响后续分析并保留历史引用', (t) => {
+  const db = openDatabase(t);
+  const origin = runRuleRound(db, 'orders');
+  const feedback = db.evolution.saveFeedback({ taskId: origin.taskId, roundId: origin.roundId, targetId: origin.roundId,
+    requestId: randomUUID(), expectedVersion: 0, content: { kind: 'diagnosis', verdict: 'corrected', dimension: 'channel',
+      owner: { fact: '外卖曾暂停接单。', basis: '店主核对接单记录。' }, evidenceIds: [] } });
+  const draft = db.evolution.generateDraft(db.evolution.draftSeed(feedback.id, feedback.version), 'template');
+  const other = db.saveStore({ scope: 'business', name: '经营门店', timeZone: 'Asia/Shanghai' });
+  const operationBody = (entry: SemanticEntry, operation: ExperienceOperation) => ({
+    requestId: randomUUID(), storeId: entry.storeId, id: entry.id, expectedVersion: entry.version, operation,
+  });
+  const change = (entry: SemanticEntry, operation: ExperienceOperation) => db.evolution.manageExperience(operationBody(entry, operation));
+  const publish = (entry: SemanticEntry) => db.evolution.saveDraft({ requestId: randomUUID(), storeId: entry.storeId, draftId: entry.id,
+    expectedVersion: entry.version, input: { ...entry, status: 'enabled' } });
+  const before = () => runRuleRound(db, 'channel').report.dimension;
+  assert.throws(() => db.evolution.manageExperience({ ...operationBody(draft.entry, 'delete'), storeId: other.id }), /找不到该门店/);
+
+  const trashDraft = change(draft.entry, 'delete');
+  assert.equal(experienceStatus(trashDraft), 'deleted');
+  assert.throws(() => publish(trashDraft), /恢复或重新审核/);
+  const restoredDraft = change(trashDraft, 'restore');
+  assert.equal(experienceStatus(restoredDraft), 'pending');
+  const rejected = change(restoredDraft, 'reject');
+  assert.equal(experienceStatus(rejected), 'rejected');
+  assert.equal(before(), 'time_slot');
+  assert.throws(() => publish(rejected), /恢复或重新审核/);
+  const reopened = change(rejected, 'reopen');
+  assert.equal(experienceStatus(reopened), 'pending');
+  const approved = publish({ ...reopened, title: '优先排查订单渠道' });
+  assert.ok(approved.memoryId);
+  assert.throws(() => change(reopened, 'delete'), /找不到该门店/);
+  const active = db.workspace('demo', origin.dataset.id).entries.find(({ id }) => id === approved.memoryId)!;
+  assert.equal(active.title, '优先排查订单渠道');
+  const edited = db.saveEntry(active.storeId, { ...active, title: '先看订单渠道变化' }, active.id, active.version);
+  const adopted = runRuleRound(db, 'channel');
+  assert.equal(adopted.report.calls.at(-1)?.experience?.version, edited.version);
+  assert.equal(adopted.report.dimension, 'channel');
+
+  assert.throws(() => change(active, 'delete'), /经验已有更新/);
+  const request = operationBody(edited, 'delete');
+  const deleted = db.evolution.manageExperience(request);
+  assert.deepEqual(db.evolution.manageExperience(request), deleted);
+  assert.equal(experienceStatus(deleted), 'deleted');
+  assert.equal(before(), 'time_slot');
+  assert.equal(db.history(deleted.storeId, deleted.id)[0].deletedAt, deleted.deletedAt);
+  assert.equal(db.evolution.memoryUses(deleted.storeId, deleted.id)[0].entry.version, edited.version);
+  assert.throws(() => db.saveEntry(deleted.storeId, { ...deleted, status: 'enabled' }, deleted.id, deleted.version), /恢复或重新审核/);
+  const restored = change(deleted, 'restore');
+  assert.equal(experienceStatus(restored), 'disabled');
+  assert.equal(before(), 'time_slot');
+  db.saveEntry(restored.storeId, { ...restored, status: 'enabled' }, restored.id, restored.version);
+  assert.equal(before(), 'channel');
+  db.evolution.saveFeedback({ taskId: origin.taskId, roundId: origin.roundId, targetId: origin.roundId,
+    content: { kind: 'diagnosis', verdict: 'withdrawn' }, requestId: randomUUID(), expectedVersion: feedback.version });
+  assert.equal(before(), 'time_slot');
+});
+
+test('行动回看分别读取同店两份订单，覆盖不足保持待验证，正反反馈改变新行动排序', (t) => {
+  const db = openDatabase(t);
+  const demo = runRuleRound(db, 'orders');
+  const original = demo.dataset;
+  const following = demoReviewDataset(demo.report.context);
+  const store = db.saveStore({ name: original.store.name, scope: 'business', timeZone: 'Asia/Shanghai' });
+  const other = db.saveStore({ name: original.store.name, scope: 'business', timeZone: 'Asia/Shanghai' });
+  const bind = (id: string, data: Dataset, owner = store): Dataset => {
+    db.bind({ datasetId: id, storeId: owner.id, label: id, scope: 'business', normalizationVersion });
+    return { ...data, id, store: owner, source: { kind: 'import', filename: id + '.xlsx', sheet: '订单', hash: id, importedAt: '2026-12-01',
+      normalizationVersion, timeZone: owner.timeZone } };
+  };
+  const source = bind('orders-v1', original);
+  const follow = bind('orders-v2', following);
+  const incomplete = bind('incomplete', { ...following, completeDates: following.completeDates.slice(1) });
+  const differentStore = bind('other-store', following, other);
+  const diagnosis = runRuleRound(db, source);
+  const identity = { taskId: diagnosis.taskId, roundId: diagnosis.roundId };
+  const first = db.evolution.chooseAction(identity.taskId, identity.roundId, 'stockout');
+  assert.equal(first.context.filters.timeSlot, 'afternoon');
+  const record = db.evolution.setAction({ ...identity, id: first.id, version: first.version, status: 'done', executedOn: '2026-11-27' });
+  assert.equal(record.review, undefined);
+  const review: ReviewInput = { metric: 'orders', baseline: { start: '2026-11-20', end: '2026-11-22' },
+    observation: { start: '2026-11-27', end: '2026-11-29' }, baselineDataset: source, observationDataset: follow, target: 62 };
+  const pull = (version: number, input: ReviewInput) => db.evolution.reviewActionRecord({ ...identity, id: first.id, version, input });
+  const agreement = db.evolution.setReviewPlan({ ...identity, id: first.id, version: record.version, input: review });
+  assert.equal(agreement.reviewPlan?.target, 62);
+  assert.throws(() => pull(agreement.version, { ...review, target: 61 }), /先保存计划/);
+  assert.throws(() => pull(agreement.version, { ...review, observationDataset: differentStore }), /同一经营门店/);
+  const coverage = pull(agreement.version, { ...review, observationDataset: incomplete });
+  assert.equal(coverage.review?.evaluation, 'insufficient');
+  assert.deepEqual(coverage.review?.observation.missingDates, ['2026-11-27']);
+  const met = pull(coverage.version, review);
+  assert.equal(met.review?.evaluation, 'met');
+  assert.equal(met.review?.baseline.value, 56);
+  assert.equal(met.review?.observation.value, 65);
+  assert.equal(met.review?.baseline.datasetId, source.id);
+  assert.equal(met.review?.observation.datasetId, follow.id);
+  const feedbackBody = { ...identity, targetId: met.id, requestId: randomUUID(), expectedVersion: 0,
+    content: { kind: 'action' as const, verdict: 'met' as const, reviewVersion: met.review!.version, note: '店主确认达标。' } };
+  const positive = db.evolution.saveFeedback(feedbackBody);
+  const draft = db.evolution.generateDraft(db.evolution.draftSeed(positive.id, positive.version), 'template');
+  const publish = (item: typeof draft, title?: string) => db.evolution.saveDraft({
+    requestId: randomUUID(), storeId: store.id, draftId: item.id, expectedVersion: item.version,
+    input: { ...item.entry, status: 'enabled', ...(title ? { alias: title } : {}) },
+  });
+  publish(draft, '14 点前补一小批');
+  const next = runRuleRound(db, source);
+  const preferred = db.evolution.chooseAction(next.taskId, next.roundId, 'stockout');
+  assert.equal(preferred.plan.title, '14 点前补一小批');
+  const demoAction = db.evolution.chooseAction(demo.taskId, demo.roundId, 'stockout');
+  assert.equal(demoAction.decision.adopted, undefined);
+  const revised = { ...review, side: [{ name: '损耗（件）', baseline: 1, target: 2, actual: 4, operator: 'max' as const }] };
+  const costPlan = db.evolution.setReviewPlan({ ...identity, id: first.id, version: met.version, input: revised });
+  const cost = pull(costPlan.version, revised);
+  assert.equal(cost.review?.evaluation, 'unmet');
+  assert.equal(cost.review?.side[0].source, 'owner');
+  assert.deepEqual(db.evolution.roundData(identity.taskId, identity.roundId)?.actions.find(({ id }) => id === first.id)?.reviews?.map(({ evaluation }) => evaluation), ['unmet', 'met', 'insufficient']);
+  assert.equal(db.evolution.roundData(identity.taskId, identity.roundId)?.feedback[0].content.verdict, 'withdrawn');
+  const negative = db.evolution.saveFeedback({ ...feedbackBody, expectedVersion: 2, requestId: randomUUID(),
+    content: { kind: 'action', reviewVersion: cost.review!.version, verdict: 'unmet', note: '店主确认损耗超限。' } });
+  publish(db.evolution.generateDraft(db.evolution.draftSeed(negative.id, negative.version), 'template'));
+  const final = runRuleRound(db, source);
+  const downgraded = db.evolution.chooseAction(final.taskId, final.roundId, 'stockout');
+  assert.equal(downgraded.plan.title, '核对上次行动未达预期的条件');
+  assert.ok(downgraded.decision.adopted);
+  assert.equal(db.evolution.roundData(next.taskId, next.roundId)?.uses.find((use) => use.stage === 'action')?.status, 'adopted');
 });

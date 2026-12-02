@@ -70,6 +70,8 @@
   --color-error: var(--color-negative);
   --color-clear: transparent;
   --color-overlay: rgb(49 40 23 / 37%);
+  --color-native-overlay: rgb(15 22 17 / 55%);
+  --color-native-terminal: #171b19;
   --shadow-menu: 0 8px 20px rgb(68 50 13 / 13%);
   --font-body: "Geist Variable", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
   --font-system: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;

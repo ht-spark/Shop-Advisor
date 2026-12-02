@@ -2,12 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { demoDataset, selectDimension, type Confirmation } from './src/demo';
+import { analyze, demoDataset, selectDimension, type Confirmation } from './src/demo';
+import { actionHistorySchema, createEvolution, evolutionSchema } from './businessEvolution';
+import type { ActionRecord, ExperienceDraft, Feedback, RecallCandidate } from './src/evolution';
 import { datasetOptions, dateCount, isComparable, isDate, metricKeys, metricVersion, percentChange, queryMetrics, sceneKeys, slotBounds, type Context, type Dataset, type Summary, type TimeSlot } from './src/orders';
-import { dayApplies, entryKinds, entryStatuses, industryEntries, matchingMetricDefinitions, matchingMetrics, memoryMatches, minuteOf, normalizationVersion, normalizeTerm, profileKinds, profileRules, type DatasetBinding, type DataScope, type EntryInput, type EntrySource, type SemanticEntry, type SemanticSnapshot, type SemanticStore, type SemanticWorkspace } from './src/semantics';
+import { dayApplies, entryKinds, entryStatuses, experienceKinds, experienceStatus, industryEntries, matchingMetricDefinitions, matchingMetrics, memoryMatches, minuteOf, normalizationVersion, normalizeTerm, profileKinds, profileRules, type DatasetBinding, type DataScope, type EntryInput, type EntrySource, type SemanticEntry, type SemanticSnapshot, type SemanticStore, type SemanticWorkspace } from './src/semantics';
 
 export class SemanticError extends Error {
-  constructor(message: string, readonly status = 400, readonly latest?: SemanticEntry | SemanticStore) { super(message); }
+  constructor(message: string, readonly status = 400, readonly latest?: SemanticEntry | SemanticStore | Feedback | ExperienceDraft | ActionRecord) { super(message); }
 }
 
 type DraftSource = EntrySource & { contextId: string };
@@ -38,7 +40,7 @@ function cleanEntry(input: EntryInput): EntryInput {
     entry.dataFields = checkText(input.dataFields, '所需数据', 300);
     return entry;
   }
-  for (const key of ['start', 'end', 'startTime', 'endTime', 'target', 'alias', 'channel', 'metric', 'direction', 'dimension', 'exception'] as const) {
+  for (const key of ['start', 'end', 'startTime', 'endTime', 'target', 'alias', 'channel', 'metric', 'direction', 'dimension', 'exception', 'actionKey'] as const) {
     const value = input[key];
     if (value) Object.assign(entry, { [key]: checkText(value, '条目条件', 300) });
   }
@@ -52,6 +54,10 @@ function cleanEntry(input: EntryInput): EntryInput {
   if (entry.metric && !metricKeys.includes(entry.metric)) throw new SemanticError('指标无效。');
   if (entry.dimension && !dimensions.includes(entry.dimension)) throw new SemanticError('查询维度无效。');
   if (entry.direction && !directions.includes(entry.direction)) throw new SemanticError('变化方向无效。');
+  if (entry.kind === 'action' && input.constraints !== undefined) {
+    if (!Array.isArray(input.constraints) || input.constraints.length > 20) throw new SemanticError('行动约束无效。');
+    entry.constraints = [...new Set(input.constraints.map((value) => checkText(value, '经营约束', 120)))].sort();
+  }
   if (entry.kind === 'action' && (!entry.metric || !entry.target || !entry.alias)) throw new SemanticError('行动经验需要适用指标、已核实原因和可复用行动。');
   if (entry.kind === 'diagnosis' && (!entry.metric || !entry.dimension || !entry.direction)) throw new SemanticError('诊断经验需要指标、变化方向和优先查询维度。');
   return entry;
@@ -62,7 +68,7 @@ export function createSemantics(path: string) {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
   const schema = Number(db.prepare('PRAGMA user_version').get()?.user_version);
-  if (schema > 1) throw new SemanticError('本机业务语义数据库版本较新。');
+  if (schema > 3) throw new SemanticError('本机业务语义数据库版本较新。');
   function transaction<T>(write: () => T) {
     db.exec('BEGIN IMMEDIATE');
     try { const value = write(); db.exec('COMMIT'); return value; }
@@ -78,6 +84,10 @@ export function createSemantics(path: string) {
     CREATE TABLE task_semantic_contexts (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, store_id TEXT NOT NULL REFERENCES stores(id), dataset_id TEXT NOT NULL, value TEXT NOT NULL);
     PRAGMA user_version = 1;
   `));
+
+  if (schema < 2) transaction(() => db.exec(evolutionSchema + 'PRAGMA user_version = 2;'));
+
+  if (schema < 3) transaction(() => db.exec(actionHistorySchema + 'PRAGMA user_version = 3;'));
 
   const tableFor = (kind: EntryInput['kind']) => kind === 'knowledge' || kind === 'metric_definition'
     ? 'industry_entries' : profileKinds.includes(kind) ? 'store_profile_items' : 'agent_memories';
@@ -145,7 +155,7 @@ export function createSemantics(path: string) {
     const binding = datasetId ? getBinding(datasetId) : undefined;
     const stores = db.prepare('SELECT value FROM stores WHERE scope = ? ORDER BY id').all(scope).map((row) => decode<SemanticStore>(row)!);
     const store = stores.find((item) => item.id === (storeId || binding?.storeId));
-    return { stores, store, binding: stores.some((item) => item.id === binding?.storeId) ? binding : undefined, entries: store ? entries(store.id) : [] };
+    return { stores, store, binding: stores.some((item) => item.id === binding?.storeId) ? binding : undefined, entries: store ? [...entries(store.id), ...evolution.visibleDrafts(store.id)] : [] };
   }
   function saveEntry(storeId: string, input: EntryInput, id?: string, originalVersion?: number, restoreVersion?: number, source?: EntrySource) {
     return transaction(() => {
@@ -154,8 +164,10 @@ export function createSemantics(path: string) {
       const current = id ? items.find((item) => item.id === id) : undefined;
       if (id && !current) throw new SemanticError('找不到该条目。', 404);
       if (current && current.version !== originalVersion) throw new SemanticError('条目已有新版，请核对后重试。', 409, current);
+      if (current?.deletedAt || current?.rejectedAt) throw new SemanticError('请先从经验库恢复或重新审核该经验。', 409);
       const restore = current && restoreVersion ? getRevision(current.id, restoreVersion) : undefined;
       if (restoreVersion && !restore) throw new SemanticError('找不到所选历史版本。', 404);
+      if (restore?.deletedAt || restore?.rejectedAt) throw new SemanticError('该历史版本记录的是删除或驳回操作。', 409);
       const update = cleanEntry(restore ?? input);
       if (current && current.kind !== update.kind) throw new SemanticError('条目类型不能修改。');
       if (update.kind === 'metric_definition') {
@@ -168,9 +180,11 @@ export function createSemantics(path: string) {
         }
       }
       const provenance = source ?? current?.source;
-      if (['diagnosis', 'action'].includes(update.kind) && update.status === 'enabled' && (!provenance?.evidence.length || !update.verified)) throw new SemanticError('启用经验前，请核实内容并关联来源任务证据。');
-      return writeEntry({ ...update, id: current?.id ?? randomUUID(), storeId, version: (current?.version ?? 0) + 1,
-        updatedAt: new Date().toISOString(), source: provenance, origin: provenance ? 'task' : 'owner' });
+      if (experienceKinds.includes(update.kind) && update.status === 'enabled' && (!provenance?.evidence.length || !update.verified)) throw new SemanticError('启用经验前，请核实内容并关联来源任务证据。');
+      const saved = writeEntry({ ...update, id: current?.id ?? randomUUID(), storeId, version: (current?.version ?? 0) + 1,
+        updatedAt: new Date().toISOString(), source: restore?.source ?? provenance, origin: provenance ? 'task' : 'owner' });
+      if (current) evolution.preserveSupport(current, saved, restore);
+      return saved;
     });
   }
   function history(storeId: string, id: string) {
@@ -183,10 +197,11 @@ export function createSemantics(path: string) {
     if (!context || row?.task_id !== source.taskId || context.datasetId !== source.datasetId) throw new SemanticError('找不到草稿对应的任务和查询记录。');
     if (!Array.isArray(source.evidence) || !source.evidence.length || source.evidence.some((item) => typeof item !== 'string' || !item.trim() || item.length > 1000)) throw new SemanticError('草稿需要引用当前任务的证据。');
     const current = entries(context.storeId).find((item) => item.kind === input.kind && item.source?.taskId === source.taskId
-      && item.source.datasetId === source.datasetId && (input.kind === 'diagnosis' || input.kind === 'action' || normalizeTerm(item.title) === normalizeTerm(input.title)));
+      && !item.source.feedbackId && item.source.datasetId === source.datasetId && (input.kind === 'diagnosis' || input.kind === 'action' || normalizeTerm(item.title) === normalizeTerm(input.title)));
     if (current && current.status !== 'pending') {
       const next = cleanEntry({ ...input, status: 'pending' });
       if (JSON.stringify(cleanEntry({ ...current, status: 'pending' })) === JSON.stringify(next)) return current;
+      if (current.status === 'enabled') throw new SemanticError('已有生效经验，请通过本轮反馈生成待确认新版。', 409);
       if (current.status === 'disabled') throw new SemanticError('这条记忆已停用，请在维护页修正或恢复。');
     }
     const { contextId: _contextId, ...provenance } = source;
@@ -276,46 +291,78 @@ export function createSemantics(path: string) {
     if (id && store) db.prepare('INSERT INTO task_semantic_contexts VALUES (?, ?, ?, ?, ?)').run(id, taskId, store.id, dataset.id, JSON.stringify(snapshot));
     return snapshot;
   }
+  function specificity(entry: SemanticEntry) {
+    return Number(Boolean(entry.channel && entry.channel !== '全部')) + Number(Boolean(entry.startTime))
+      + Number(Boolean(entry.start || entry.end)) + (entry.constraints?.length ?? 0);
+  }
+  function rankRecall(a: RecallCandidate, b: RecallCandidate) {
+    return specificity(b.entry) - specificity(a.entry) || b.entry.updatedAt.localeCompare(a.entry.updatedAt) || a.entry.id.localeCompare(b.entry.id);
+  }
+  function scopeSkip(entry: SemanticEntry, context: Context) {
+    if (entry.channel && entry.channel !== '全部' && !context.filters.channel) return '当前查询未限定适用渠道。';
+    if (entry.startTime && !(context.filters.timeSlot || context.filters.timeRange)) return '当前查询未限定适用时段。';
+    if (entry.startTime && entry.endTime) {
+      const slot = context.filters.timeSlot;
+      const range = context.filters.timeRange ?? (slot && slot !== 'other' ? context.rules?.slots[slot] ?? slotBounds[slot] : undefined);
+      if (!range || range.start < minuteOf(entry.startTime) || range.end > minuteOf(entry.endTime)) return '当前时段超出经验的适用范围。';
+    }
+    if (!memoryMatches(entry, context)) return '当前日期或渠道不在适用范围。';
+  }
   function prioritize(snapshot: SemanticSnapshot, summary: Summary) {
     if (!snapshot.id || !isComparable(summary)) return snapshot;
     const { context } = snapshot;
     const value = percentChange(summary.current[context.metric], summary.previous[context.metric]);
     const direction = value === null || value === 0 ? undefined : value < 0 ? 'down' : 'up';
     const fallback = selectDimension(context, summary);
-    const candidates = entries(context.storeId).flatMap((entry) => {
-      if (entry.kind !== 'diagnosis' || !entry.verified || entry.direction !== direction || !entry.dimension || !snapshot.available.includes(entry.dimension) || (entry.channel && entry.channel !== '全部' && !context.filters.channel)) return [];
-      if ((entry.startTime || entry.endTime) && !(context.filters.timeSlot || context.filters.timeRange)) return [];
-      if (entry.exception && normalizeTerm(context.filters.channel) === normalizeTerm(entry.exception)) return [];
-      const match = memoryMatches(entry, context);
-      return match ? [match] : [];
-    }).sort((a, b) => Number(Boolean(b.entry.channel)) - Number(Boolean(a.entry.channel)) || b.entry.updatedAt.localeCompare(a.entry.updatedAt)).slice(0, 3);
-    const firstDimension = candidates[0]?.entry.dimension ?? fallback;
-    const used = candidates.filter(({ entry }) => entry.dimension === firstDimension).slice(0, 1);
-    const updated = { ...snapshot, firstDimension, entries: [...snapshot.entries.filter(({ entry }) => entry.kind !== 'diagnosis'), ...used] };
+    const considered = entries(context.storeId).filter((entry) => entry.kind === 'diagnosis' && experienceStatus(entry) === 'enabled' && entry.verified && entry.metric === context.metric)
+      .map((entry): RecallCandidate => {
+        const exclusion = entry.direction !== direction ? '本次指标的变化方向不符。' : !entry.dimension || !snapshot.available.includes(entry.dimension) ? '数据缺少所需的查询字段。'
+          : entry.exception && normalizeTerm(context.filters.channel) === normalizeTerm(entry.exception) ? '当前渠道属于经验例外。' : scopeSkip(entry, context);
+        return { entry, status: exclusion ? 'skipped' : 'matched', reason: exclusion ?? '指标、方向和范围符合。' };
+      }).sort(rankRecall);
+    const matched = considered.filter((item) => item.status === 'matched').slice(0, 3);
+    const selected = matched[0]?.entry;
+    const firstDimension = selected?.dimension ?? fallback;
+    const updated = { ...snapshot, firstDimension, diagnosisRecall: [...matched, ...considered.filter((item) => item.status === 'skipped').slice(0, 8)],
+      entries: [...snapshot.entries.filter(({ entry }) => entry.kind !== 'diagnosis'), ...(selected ? [{ entry: selected }] : [])] };
     db.prepare('UPDATE task_semantic_contexts SET value = ? WHERE id = ?').run(JSON.stringify(updated), snapshot.id);
     return updated;
+  }
+  function actionCandidates(snapshot: SemanticSnapshot, confirmed: Confirmation) {
+    const reason = confirmed === 'stockout' ? '提前售罄' : '库存正常';
+    const constraints = snapshot.entries.filter(({ entry }) => entry.kind === 'constraint').map(({ entry }) => normalizeTerm(entry.title));
+    return entries(snapshot.context.storeId).filter((entry) => entry.kind === 'action' && experienceStatus(entry) === 'enabled' && entry.verified && entry.metric === snapshot.context.metric)
+      .map((entry): RecallCandidate => {
+        const exclusion = normalizeTerm(entry.target ?? '') !== reason ? '已核实原因不同。'
+          : entry.constraints?.some((constraint) => !constraints.includes(normalizeTerm(constraint))) ? '缺少该行动所需的门店约束。'
+          : entry.exception && constraints.includes(normalizeTerm(entry.exception)) ? '当前经营条件属于经验例外。' : scopeSkip(entry, snapshot.context);
+        return { entry, status: exclusion ? 'skipped' : 'matched', reason: exclusion ?? '符合已核实原因和门店约束。' };
+      }).sort(rankRecall);
   }
   function matchAction(contextId: string, taskId: string, confirmed: Confirmation) {
     const row = db.prepare('SELECT task_id, value FROM task_semantic_contexts WHERE id = ?').get(contextId);
     const snapshot = decode<SemanticSnapshot>(row);
     if (!snapshot || row?.task_id !== taskId || !['stockout', 'stock-ok'].includes(confirmed)) throw new SemanticError('找不到本轮行动的业务上下文。');
-    const common = snapshot.entries.filter(({ entry }) => entry.kind !== 'action');
-    const reason = confirmed === 'stockout' ? '提前售罄' : '库存正常';
-    const constraints = common.filter(({ entry }) => entry.kind === 'constraint').map(({ entry }) => normalizeTerm(entry.title));
-    const found = entries(snapshot.context.storeId).filter((entry) => entry.kind === 'action' && entry.verified
-      && normalizeTerm(entry.target ?? '') === reason
-      && (!entry.channel || entry.channel === '全部' || Boolean(snapshot.context.filters.channel))
-      && (!entry.exception || !constraints.includes(normalizeTerm(entry.exception)))
-      && memoryMatches(entry, snapshot.context))
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0];
-    const updated = { ...snapshot, entries: found ? [...common, { entry: found }] : common };
-    db.prepare('UPDATE task_semantic_contexts SET value = ? WHERE id = ?').run(JSON.stringify(updated), contextId);
-    return updated;
+    const found = actionCandidates(snapshot, confirmed).find(({ status }) => status === 'matched');
+    return { ...snapshot, entries: [...snapshot.entries.filter(({ entry }) => entry.kind !== 'action'), ...(found ? [{ entry: found.entry }] : [])] };
   }
   function resolveDemo(input: ResolveInput) {
     const snapshot = resolve(input);
     return snapshot.issues.length || input.reuse ? snapshot : prioritize(snapshot, queryMetrics(input.dataset, snapshot.context));
   }
-  return { close: () => db.close(), workspace, saveStore, bind, saveEntry, history, propose, resolve, resolveDemo, prioritize, matchAction, getSnapshot };
+  const evolution = createEvolution(db, { transaction, getStore, getBinding, getSnapshot, entries, cleanEntry, writeEntry, actionCandidates });
+  function analyzeRound(input: ResolveInput & { roundId: string; title: string; retryRoundId?: string }) {
+    const retry = input.retryRoundId ? evolution.retryReport(input.taskId, input.retryRoundId, input.dataset.id) : undefined;
+    const snapshot = retry?.semantics ?? resolveDemo({ ...input, explicit: true });
+    if (snapshot.issues.length) return { snapshot };
+    const report = analyze(input.dataset, snapshot.context, retry, snapshot);
+    const newCalls = report.calls.slice(retry?.calls.length ?? 0).map((call) => evolution.trackCall(input.taskId, input.roundId, {
+      ...call, id: randomUUID(), ...(retry && call.tool === 'query_breakdown' ? { retryOf: retry.calls.find(({ tool, status }) => tool === 'query_breakdown' && status === 'error')?.id } : {}),
+    }, snapshot));
+    report.calls = [...(retry?.calls ?? []), ...newCalls];
+    evolution.registerRound(input.taskId, input.roundId, input.title, report);
+    return { snapshot, report, newCalls };
+  }
+  return { close: () => db.close(), evolution, analyzeRound, workspace, saveStore, bind, saveEntry, history, propose, resolve, resolveDemo, prioritize, matchAction, getSnapshot };
 }
 export type BusinessSemantics = ReturnType<typeof createSemantics>;

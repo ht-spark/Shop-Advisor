@@ -1,9 +1,13 @@
 import { memo, useState } from 'react';
 import { ArrowRight, ChevronDown, CircleCheck, CircleHelp, CircleMinus, CircleX, ListTree, Terminal } from 'lucide-react';
-import { latestMatching, type AnalysisRound, type TraceCall } from './analysisTrace';
+import { latestMatching, showTrace, type AnalysisRound, type TraceCall } from './analysisTrace';
 import type { Call } from './demo';
 import { dimensions, formatMetric, formatMinuteRange, formatRange, incompleteNotice, metricKeys, metrics, slotLabel, type Dimension, type Metric, type Summary } from './orders';
 import type { SemanticSelection } from './SemanticsWorkspace';
+import { ExperienceUses, RoundEvolutionDetails } from './AnalysisEvolution';
+import type { Dataset } from './orders';
+import type { ActionRecord, ExperienceDraft } from './evolution';
+export { showTrace } from './analysisTrace';
 import { analysisMessageText } from './analysisCopy';
 
 const callStatuses = { ok: '成功', missing: '数据不足', error: '失败', running: '进行中', cancelled: '已取消' };
@@ -28,24 +32,14 @@ function totalsText(output: EvidenceOutput) {
   return metricKeys.map((key) => `${metrics[key]} ${formatMetric(key, previous[key], true)} → ${formatMetric(key, current[key], true)}`).join(' · ');
 }
 
-export function showTrace(roundId: string, callId?: string) {
-  const section = document.getElementById(`analysis-round-${roundId}`);
-  if (!(section instanceof HTMLDetailsElement)) return;
-  section.open = true;
-  const call = callId && document.getElementById(`analysis-call-${callId}`);
-  if (call instanceof HTMLDetailsElement) call.open = true;
-  const target = (call || section).querySelector('summary');
-  target?.focus({ preventScroll: true });
-  target?.scrollIntoView({ block: 'nearest' });
-}
-
 const TraceEntry = memo(function TraceEntry({ call, openSemantics, taskId, retry }: {
   call: Call | TraceCall; openSemantics?: (selection: SemanticSelection) => void; taskId?: string; retry?: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const output = evidenceOutput(call);
   const coverage = output.coverage;
-  const experience = call.experience;
+  const experience = call.uses?.length ? undefined : call.status === 'ok' ? call.experience : undefined;
+  const adopted = call.uses?.some(({ status }) => status === 'adopted');
   const missingDates = output.missingDates ?? (output.daily && {
     current: output.daily.current.filter(({ complete }) => !complete).map(({ date }) => date),
     previous: output.daily.previous.filter(({ complete }) => !complete).map(({ date }) => date),
@@ -54,7 +48,7 @@ const TraceEntry = memo(function TraceEntry({ call, openSemantics, taskId, retry
   return <details id={call.id ? `analysis-call-${call.id}` : undefined} className="trace-entry" onToggle={(event) => setExpanded(event.currentTarget.open)}>
     <summary>
       <Terminal size={14} aria-hidden="true" />
-      <span>{callLabel(call)}{experience && <small> · 参考门店经验</small>}</span>
+      <span>{callLabel(call)}{(experience || adopted) && <small> · 参考门店经验</small>}</span>
       <span className={`call-status call-${call.status}`}>{callStatuses[call.status]}</span>
       <ChevronDown size={14} aria-hidden="true" />
     </summary>
@@ -65,17 +59,19 @@ const TraceEntry = memo(function TraceEntry({ call, openSemantics, taskId, retry
       {missingDates && missingDates.current.length > 0 && <p>本期缺少 {missingDates.current.join('、')}</p>}
       {missingDates && missingDates.previous.length > 0 && <p>对比期缺少 {missingDates.previous.join('、')}</p>}
       {output.message && <p>{analysisMessageText(output.message)}</p>}
+      {call.uses && <ExperienceUses items={call.uses} open={openSemantics} />}
       {experience && <div className="trace-experience">
         <p>已采用「{experience.title}」 · v{experience.version}</p><p>{experience.description}</p>
         {experience.exception && <p>适用例外 {experience.exception}</p>}
-        {openSemantics && <button type="button" className="text-button" onClick={() => openSemantics({ tab: 'memory', entry: experience.id, taskId })}>查看经验和来源</button>}
+        {openSemantics && <button type="button" className="text-button" onClick={() => openSemantics({ tab: 'experience', entry: experience.id, taskId,
+          storeId: experience.storeId, edit: true, scope: call.input.sourceKind === 'demo' ? 'demo' : call.input.sourceKind === 'import' ? 'business' : undefined })}>查看经验和来源</button>}
       </div>}
       {call.retryOf && <button type="button" className="text-button" onClick={() => {
         const original = document.getElementById(`analysis-call-${call.retryOf}`);
         const round = original?.closest<HTMLDetailsElement>('.analysis-process');
         if (round) showTrace(round.id.slice('analysis-round-'.length), call.retryOf);
       }}>查看原调用</button>}
-      {changed && <><h4>模型请求参数</h4><pre tabIndex={0}>{JSON.stringify(call.requested, null, 2)}</pre></>}
+      {changed && <><h4>{call.requestSource === 'rules' ? '规则原始参数' : '模型请求参数'}</h4><pre tabIndex={0}>{JSON.stringify(call.requested, null, 2)}</pre></>}
       <h4>{call.status === 'running' || call.status === 'cancelled' || call.status === 'error' && !call.requested && call.output === undefined ? '请求参数' : '执行参数'}</h4>
       <pre tabIndex={0}>{JSON.stringify(call.input, null, 2)}</pre>
       {call.output !== undefined && <><h4>返回结果</h4><pre tabIndex={0}>{call.status === 'error' ? analysisMessageText(JSON.stringify(call.output, null, 2)) : JSON.stringify(call.output, null, 2)}</pre></>}
@@ -91,9 +87,11 @@ export const ToolTrace = memo(function ToolTrace({ calls, openSemantics, taskId,
     call={call} openSemantics={openSemantics} taskId={taskId} retry={call.id && call.id === retryId ? retry : undefined} />)}</div>;
 });
 
-export const AnalysisProcess = memo(function AnalysisProcess({ round, taskId, clarify, clarifyRef, openSemantics, retry, retryId }: {
+export const AnalysisProcess = memo(function AnalysisProcess({ round, taskId, clarify, clarifyRef, openSemantics, retry, retryId, historical, datasets, modelId, track, importOrders }: {
   round: AnalysisRound; taskId: string; clarify?: () => void; clarifyRef?: React.Ref<HTMLButtonElement>;
   openSemantics: (selection: SemanticSelection) => void; retry?: () => void; retryId?: string;
+  historical?: boolean; datasets: Dataset[]; modelId?: string; track: (taskId: string, roundId: string, action?: ActionRecord, draft?: ExperienceDraft) => void;
+  importOrders?: (trigger: HTMLElement) => void;
 }) {
   const { context, status, calls, clarification, answered, skill } = round;
   const current = latestMatching(calls, (call) => call.status === 'running');
@@ -104,7 +102,7 @@ export const AnalysisProcess = memo(function AnalysisProcess({ round, taskId, cl
   const phase = current ? callLabel(current) : calls.length ? '整理已返回的结果' : '准备查询范围';
   const StatusIcon = status === 'running' ? ListTree : status === 'waiting' && !clarification?.answer ? CircleHelp
     : status === 'failed' ? CircleX : status === 'cancelled' || status === 'partial' ? CircleMinus : CircleCheck;
-  const drafts = [...(round.drafts ?? []), ...calls.flatMap((call) => {
+  const drafts: NonNullable<AnalysisRound['drafts']> = [...(round.drafts ?? []), ...calls.flatMap((call) => {
     const { id, title } = evidenceOutput(call);
     return call.tool === 'propose_memory' && call.status === 'ok' && id && title ? [{ id, title }] : [];
   })];
@@ -142,12 +140,18 @@ export const AnalysisProcess = memo(function AnalysisProcess({ round, taskId, cl
         {calls.length > 0 && <div className="process-tools"><h4>查数过程</h4>
           <ToolTrace calls={calls} taskId={taskId} openSemantics={openSemantics} retry={retry} retryId={retryId} /></div>}
       </li>}
-      {round.action && <li><h3>行动建议</h3><p>{round.action.type} · {round.action.title}</p><p>{round.action.detail}</p></li>}
+      {round.action && <li><h3>行动建议</h3><p>{round.action.type} · {round.action.title}</p><p>{round.action.detail}</p>
+        {round.actionHistory?.map((action) => <p key={action.id} id={`analysis-action-${action.id}`}>{action.plan.title}{action.decision.adopted ? ' · 参考门店经验' : ''}</p>)}
+      </li>}
       {(round.followUp || drafts.length > 0) && <li>
         <h3>回看与积累</h3>
         {round.followUp && <p>{round.followUp}</p>}
-        {drafts.map((draft) => <p key={draft.id}><button type="button" className="text-button" onClick={() => openSemantics({ tab: 'memory', entry: draft.id, taskId })}>{draft.title}</button> · 已生成待确认草稿</p>)}
+        {drafts.map((draft) => <p key={draft.id}><button type="button" className="text-button" onClick={() => openSemantics({
+          tab: draft.experience ? 'experience' : 'memory', entry: draft.id, taskId, storeId: context.storeId, scope: context.sourceKind === 'demo' ? 'demo' : 'business', edit: true,
+        })}>{draft.title}</button> · 本轮已生成草稿</p>)}
       </li>}
     </ol>
+    {round.registered && historical && <RoundEvolutionDetails taskId={taskId} round={round} datasets={datasets} modelId={modelId}
+      track={track} open={openSemantics} importOrders={importOrders} />}
   </details>;
 });

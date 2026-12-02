@@ -3,14 +3,27 @@ import { chmod, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { ModelDraft, SavedModel } from './src/piApi';
-import { generationDefaults, isThinkingLevel, minimumOutputTokens, supportsThinkingLevel, type GenerationOptions } from './src/modelOptions';
+import { generationDefaults, isBailianKimiPro, isThinkingLevel, minimumOutputTokens, supportsThinkingLevel, type GenerationOptions } from './src/modelOptions';
 
 export const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const localHosts = ['localhost', '127.0.0.1', '[::1]'];
 export type StoredModel = Omit<SavedModel, 'hasKey'> & { apiKey: string; version: string; createdAt: number };
 
+export function providerDefinition({ model, endpoint, protocol, vision, temperature, thinkingLevel, maxTokens }: StoredModel) {
+  return { baseUrl: endpoint, api: protocol, models: [{
+    id: model, name: model, reasoning: thinkingLevel !== null, contextWindow: 128_000, maxTokens,
+    thinkingLevelMap: { off: 'none', xhigh: 'xhigh', max: 'max' },
+    samplingParams: temperature === null ? undefined : { temperature },
+    compat: protocol === 'openai-completions' && isBailianKimiPro(endpoint, model)
+      ? { thinkingFormat: 'qwen' as const, supportsReasoningEffort: true, requiresReasoningContentOnAssistantMessages: true } : undefined,
+    input: vision ? ['text', 'image'] as ('text' | 'image')[] : ['text'] as 'text'[],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  }] };
+}
+
 export function createModelStore(projectRoot?: string) {
   const directory = resolve(process.env.SHOP_ADVISOR_MODEL_DIR || join(projectRoot ?? homedir(), '.shop-advisor', 'models'));
+  const modelPath = (id: string) => join(directory, `${id}.json`);
   let changes = Promise.resolve();
 
   function change<T>(operation: () => Promise<T>) {
@@ -22,7 +35,7 @@ export function createModelStore(projectRoot?: string) {
   async function read(id: string): Promise<StoredModel | undefined> {
     if (typeof id !== 'string' || !uuid.test(id)) return;
     try {
-      const stored = JSON.parse(await readFile(join(directory, `${id}.json`), 'utf8')) as StoredModel;
+      const stored = JSON.parse(await readFile(modelPath(id), 'utf8')) as StoredModel;
       return { ...generationDefaults, ...stored };
     }
     catch (error) {
@@ -82,7 +95,7 @@ export function createModelStore(projectRoot?: string) {
         await mkdir(directory, { recursive: true, mode: 0o700 });
         await chmod(directory, 0o700);
         await writeFile(temporary, JSON.stringify(entry), { mode: 0o600, flag: 'wx' });
-        await rename(temporary, join(directory, `${id}.json`));
+        await rename(temporary, modelPath(id));
       } catch {
         await rm(temporary, { force: true }).catch(() => {});
         throw new Error('无法保存模型，请检查本机配置目录的写入权限。');
@@ -93,10 +106,10 @@ export function createModelStore(projectRoot?: string) {
   function remove(id: string) {
     return change(async () => {
       if (typeof id !== 'string' || !uuid.test(id)) throw new Error('模型编号无效。');
-      try { await rm(join(directory, `${id}.json`), { force: true }); }
+      try { await rm(modelPath(id), { force: true }); }
       catch { throw new Error('无法移除本机模型配置。'); }
     });
   }
 
-  return { list, read, save, remove };
+  return { list, read, save, remove, modelPath };
 }

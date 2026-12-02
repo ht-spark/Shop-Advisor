@@ -76,6 +76,7 @@ export function App() {
   const [library, setLibrary] = useState<BoardLibrary>({ boards: [] });
   const [loading, setLoading] = useState(true);
   const [storageError, setStorageError] = useState(false);
+  const reviewImport = 'action-review';
   const [importing, setImporting] = useState<string>();
   const importTrigger = useRef<HTMLElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -258,6 +259,7 @@ export function App() {
 
   function activateImport(item: Dataset) {
     if (!importing) return;
+    if (importing === reviewImport) { closeImport(); return; }
     const next = linkBoardDataset(library, importing, item.id);
     persistLibrary(next);
     if (importing === activeBoardId && (requestedDatasetId !== item.id || location.dataset)) {
@@ -313,12 +315,12 @@ export function App() {
           ) : (
             <Analysis headingRef={headingRef} flow={flow} dataset={dataset} context={context} skills={pi.skills} models={pi.models}
               selectModel={selectModel} thinkingLevel={thinkingLevel} selectThinkingLevel={selectThinkingLevel}
-              updatePi={updatePi} refreshSemantics={refreshSemantics} openSettings={openSettings} />
+              updatePi={updatePi} refreshSemantics={refreshSemantics} openSettings={openSettings} importOrders={(trigger) => openImport(reviewImport, trigger)} />
           )}
         </Suspense>
       )}
       {settingsOpen && <AppSettings {...settings} models={pi.models} selectedModel={model?.id} updatePi={updatePi} onClose={closeSettings} />}
-      {importing && <Suspense fallback={null}><ImportOrders datasets={imports} targetName={library.boards.find(({ id }) => id === importing)?.name ?? '默认预设'}
+      {importing && <Suspense fallback={null}><ImportOrders datasets={imports} targetName={importing === reviewImport ? '行动回看' : library.boards.find(({ id }) => id === importing)?.name ?? '默认预设'}
         onClose={closeImport} onActivate={activateImport} onSave={finishImport} /></Suspense>}
     </>
   );
