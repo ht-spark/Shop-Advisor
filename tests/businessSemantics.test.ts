@@ -5,6 +5,7 @@ import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { stripVTControlCharacters } from 'node:util';
 import { createSemantics, SemanticError } from '../businessSemantics';
@@ -12,11 +13,12 @@ import { createPiHandler } from '../piServer';
 import type { ExperienceOperation, FeedbackContent, ReviewInput } from '../src/evolution';
 import type { NativeEvent } from '../nativeWorkspace';
 import { analyze, demoDataset, demoReviewDataset, describeInsight, type Report } from '../src/demo';
+import { taskBelongsToStore, type AnalysisTask } from '../src/analysisTasks';
 import { allFilters, datasetOptions, isComparable, makeContext, queryBreakdown, queryMetrics, type Dataset } from '../src/orders';
-import { experienceStatus, matchingMetrics, normalizationVersion, profileRules, type EntryInput, type SemanticEntry, type SemanticSnapshot } from '../src/semantics';
+import { emptyStoreDataset, experienceStatus, matchingMetrics, normalizationVersion, profileRules, type EntryInput, type SemanticEntry, type SemanticSnapshot } from '../src/semantics';
 import { readDashboardAttachment, type DashboardAttachment, type DashboardEvent, type PiEvent } from '../src/piApi';
 import { defaultPlan, normalizePlanChannels, parseDashboardPlan, validatePlanOptions, type DashboardPlan } from '../src/dashboardPlan';
-import { boardLibraryKey, defaultBoard, linkBoardDataset, readBoardLibrary } from '../src/boardLibrary';
+import { boardLibraryKey, defaultBoard, linkBoardDataset, readBoardLibrary, storeBoards } from '../src/boardLibrary';
 
 test('看板库恢复旧版名称和订单来源，分别绑定每张看板的文件', () => {
   const demo = demoDataset('orders');
@@ -31,15 +33,29 @@ test('看板库恢复旧版名称和订单来源，分别绑定每张看板的�
   const { legacyActive, ...library } = readBoardLibrary(storage, [imported], imported.id, demo.store.id);
   assert.equal(legacyActive, 'a');
   assert.deepEqual(library.boards.map(({ name, datasetId }) => [name, datasetId]), [['经营看板 A', 'file-a'], ['经营看板 B', undefined]]);
-  const next = linkBoardDataset(linkBoardDataset(library, 'b', 'file-b'), defaultBoard, 'file-preset');
-  assert.equal(next.boards[0].datasetId, 'file-a');
-  assert.equal(next.boards[0].plan?.channel, '外卖');
-  assert.equal(next.boards[1].datasetId, 'file-b');
-  assert.equal(next.boards[1].plan?.channel, '');
-  assert.equal(next.presetDatasetId, 'file-preset');
+  const bindings = { 'file-a': 'store-a', 'file-new-a': 'store-a', 'file-preset-b': 'store-b' };
+  const link = (board: string, dataset: string, store: string, saved = library) =>
+    linkBoardDataset(saved, board, dataset, store, bindings, demo.store.id);
+  assert.equal(storeBoards(library, 'store-a', bindings, demo.store.id).presetDatasetId, 'file-a');
+  assert.equal(storeBoards(library, 'store-b', bindings, demo.store.id).presetDatasetId, undefined);
+  const next = link(defaultBoard, 'file-preset-b', 'store-b', link('a', 'file-new-a', 'store-a'));
+  assert.equal(next.boards[0].datasetId, 'file-new-a');
+  assert.equal(next.boards[0].plan?.channel, '');
+  assert.equal(next.boards[1].datasetId, undefined);
+  assert.equal(next.boards[1].plan?.channel, '外卖');
+  assert.deepEqual(storeBoards(next, 'store-b', bindings, demo.store.id), { presetDatasetId: 'file-preset-b', boards: [] });
+  assert.deepEqual(storeBoards(next, demo.store.id, bindings, demo.store.id).boards.map(({ id }) => id), ['b']);
+  assert.throws(() => link('a', 'file-preset-b', 'store-b'), /不属于当前门店/);
+  assert.throws(() => link(defaultBoard, 'file-a', 'store-b'), /不属于当前门店/);
+  assert.throws(() => link('removed', 'file-a', 'store-a'), /已删除/);
   entries.set(boardLibraryKey, JSON.stringify({ ...next, boards: next.boards.filter(({ id }) => id !== 'a') }));
-  assert.deepEqual(readBoardLibrary(storage, [imported], imported.id, demo.store.id).boards.map(({ id }) => id), ['b']);
-  assert.throws(() => linkBoardDataset(next, 'removed', 'file-a'), /已删除/);
+  const restored = readBoardLibrary(storage, [imported], imported.id, demo.store.id);
+  assert.deepEqual(restored.boards.map(({ id }) => id), ['b']);
+  assert.equal(storeBoards(restored, 'store-b', bindings, demo.store.id).presetDatasetId, 'file-preset-b');
+  entries.set(boardLibraryKey, JSON.stringify({ boards: [{ id: 'old-business', name: '旧看板', datasetId: 'file-a' }, { id: 'old-demo', name: '旧演示看板' }] }));
+  const legacyV2 = readBoardLibrary(storage, [imported], imported.id, demo.store.id);
+  assert.deepEqual(storeBoards(legacyV2, 'store-a', bindings, demo.store.id).boards.map(({ id }) => id), ['old-business']);
+  assert.deepEqual(storeBoards(legacyV2, demo.store.id, bindings, demo.store.id).boards.map(({ id }) => id), ['old-demo']);
 });
 
 test('多渠道趋势配置保留渠道，使用门店别名并提示缺失渠道', () => {
@@ -79,9 +95,21 @@ async function testDirectory(t: TestContext) {
   t.after(() => rm(directory, { recursive: true, force: true }));
   return directory;
 }
-function openDatabase(t: TestContext) {
+const ownerSlots: EntryInput[] = [
+  { kind: 'slot', title: '上午', target: 'morning', startTime: '08:00', endTime: '11:00', description: '测试门店上午时段', status: 'enabled' },
+  { kind: 'slot', title: '午间', target: 'midday', startTime: '11:00', endTime: '14:00', description: '测试门店午间时段', status: 'enabled' },
+  { kind: 'slot', title: '下午茶时段', target: 'afternoon', startTime: '14:00', endTime: '17:00', description: '测试门店下午茶时段', status: 'enabled' },
+  { kind: 'slot', title: '晚间', target: 'evening', startTime: '17:00', endTime: '20:00', description: '测试门店晚间时段', status: 'enabled' },
+];
+const ownerChannel: EntryInput = { kind: 'channel', title: '平台外送', alias: '平台外送', target: '外卖', description: '测试门店渠道', status: 'enabled' };
+function configureTestStore(db: ReturnType<typeof createSemantics>, storeId = demoDataset('orders').store.id) {
+  for (const entry of [...ownerSlots, ownerChannel]) db.saveEntry(storeId, entry);
+}
+
+function openDatabase(t: TestContext, configured = true) {
   const db = createSemantics(':memory:');
   t.after(() => db.close());
+  if (configured) configureTestStore(db);
   return db;
 }
 function eventInput(): EntryInput {
@@ -101,7 +129,8 @@ test('门店自定义指标口径可保存、修订和停用，按门店与提�
     description: '会员有效订单数除以有效订单总数。', unit: '%', dataFields: '订单编号、会员标记、订单状态' };
   const resolve = (expression: string) => db.resolve({ taskId: randomUUID(), dataset, context, expression });
   assert.throws(() => db.saveEntry(storeId, { ...input, unit: '' }), /指标单位/);
-  assert.throws(() => db.saveEntry(storeId, { ...input, title: '营 业 额' }), /内置指标/);
+  const namedByOwner = db.saveEntry(storeId, { ...input, title: '营业额' });
+  assert.equal(namedByOwner.title, '营业额');
   const saved = db.saveEntry(storeId, input);
   assert.throws(() => db.saveEntry(storeId, { ...input, title: '会员 订单占比' }), /同名/);
   const anotherStore = db.saveStore({ name: '另一家门店', timeZone: 'Asia/Shanghai', scope: 'demo' });
@@ -115,6 +144,130 @@ test('门店自定义指标口径可保存、修订和停用，按门店与提�
   const restored = db.saveEntry(storeId, disabled, disabled.id, disabled.version, saved.version);
   assert.equal(restored.unit, '%');
   assert.equal(resolve(input.title).entries.find(({ entry }) => entry.id === saved.id)?.entry.version, restored.version);
+});
+
+test('空门店只使用店主设置，同名门店的档案、知识与口径各自生效', (t) => {
+  const db = openDatabase(t, false);
+  const dataset = demoDataset('orders');
+  const first = db.workspace('demo', dataset.id);
+  assert.deepEqual(first.entries, []);
+  assert.equal(first.store?.timeZone, '');
+  const context = makeContext(dataset, 7, 'revenue');
+  const early = db.resolveDemo({ taskId: randomUUID(), dataset, context, expression: '下午茶时段平台外送' });
+  assert.equal(early.context.filters.channel, '平台外送');
+  assert.equal(early.context.filters.timeSlot, '');
+  assert.equal(early.issues[0]?.field, 'time');
+  assert.equal(early.available.includes('time_slot'), false);
+  const explicit = db.resolveDemo({ taskId: randomUUID(), dataset, context, expression: '下午 14:00-17:00 的营业额' });
+  assert.deepEqual(explicit.issues, []);
+  assert.deepEqual(explicit.context.filters.timeRange, { start: 840, end: 1020 });
+
+  const other = db.saveStore({ name: first.store!.name, scope: 'demo', timeZone: 'Asia/Shanghai' });
+  const otherDataset = { ...dataset, id: 'demo-other', store: other };
+  db.bind({ datasetId: otherDataset.id, storeId: other.id, scope: 'demo', label: '另一家同名门店订单' });
+  db.saveEntry(first.store!.id, ownerSlots[2]);
+  db.saveEntry(first.store!.id, ownerChannel);
+  db.saveEntry(first.store!.id, { kind: 'knowledge', title: '杯数', target: 'orders', status: 'enabled', description: '本店指有效订单量。' });
+  db.saveEntry(first.store!.id, { kind: 'metric_definition', title: '会员转化', description: '会员有效订单数除以总订单数。', unit: '%', dataFields: '会员标记、订单号', status: 'enabled' });
+  assert.deepEqual(db.workspace('demo', otherDataset.id).entries, []);
+  const expression = '下午茶时段平台外送的杯数和会员转化';
+  const taskId = randomUUID();
+  const local = db.resolve({ taskId, dataset, context, expression });
+  assert.equal(local.context.metric, 'orders');
+  assert.equal(local.context.filters.channel, '外卖');
+  assert.equal(local.context.filters.timeSlot, 'afternoon');
+  assert.ok(local.entries.some(({ entry }) => entry.title === '会员转化'));
+  const isolated = db.resolve({ taskId, dataset: otherDataset, context: makeContext(otherDataset, 7, 'revenue'), expression, reuse: local.id });
+  assert.equal(isolated.context.storeId, other.id);
+  assert.equal(isolated.context.metric, 'revenue');
+  assert.equal(isolated.context.filters.channel, '平台外送');
+  assert.deepEqual(isolated.entries, []);
+});
+
+test('升级移除旧预置，保留店主录入和已修改的档案', async (t) => {
+  const path = join(await testDirectory(t), 'business-semantics.sqlite');
+  const dataset = demoDataset('orders');
+  const first = createSemantics(path);
+  const initial = first.workspace('demo', dataset.id).store!;
+  const seed = { ...ownerSlots[2], id: 'demo-profile-1', storeId: initial.id, version: 1, updatedAt: initial.updatedAt, origin: 'demo' };
+  const edited = { ...ownerChannel, id: 'demo-profile-2', storeId: initial.id, version: 2, updatedAt: initial.updatedAt, origin: 'owner' };
+  const own = first.saveEntry(initial.id, { kind: 'knowledge', title: '常客', description: '本店按签名记录。', status: 'enabled' });
+  first.close();
+  const legacy = new DatabaseSync(path);
+  legacy.prepare('UPDATE stores SET value = ? WHERE id = ?').run(JSON.stringify({ ...initial, timeZone: 'Asia/Shanghai' }), initial.id);
+  legacy.prepare('INSERT INTO industry_entries VALUES (?, NULL, ?)').run('terms', JSON.stringify({ title: '预置术语' }));
+  for (const item of [seed, edited]) legacy.prepare('INSERT INTO store_profile_items VALUES (?, ?, ?)').run(item.id, item.storeId, JSON.stringify(item));
+  legacy.exec('PRAGMA user_version = 3');
+  legacy.close();
+  const upgraded = createSemantics(path);
+  const migrated = upgraded.workspace('demo', dataset.id);
+  assert.equal(migrated.store?.timeZone, '');
+  assert.deepEqual(new Set(migrated.entries.map(({ id }) => id)), new Set([own.id, edited.id]));
+  upgraded.close();
+  const reopened = createSemantics(path);
+  t.after(() => reopened.close());
+  assert.deepEqual(reopened.workspace('demo', dataset.id), migrated);
+});
+
+test('删除门店只移除本店并暂停分析，重启后仍可恢复原绑定与档案', async (t) => {
+  const path = join(await testDirectory(t), 'business-semantics.sqlite');
+  const dataset = demoDataset('orders');
+  const context = makeContext(dataset, 7, 'revenue');
+  const first = createSemantics(path);
+  const store = first.workspace('demo', dataset.id).store!;
+  const other = first.saveStore({ name: store.name, scope: 'demo', timeZone: 'Asia/Shanghai' });
+  const entry = first.saveEntry(store.id, ownerSlots[2]);
+  const otherEntry = first.saveEntry(other.id, ownerChannel);
+  const deleted = first.changeStoreStatus({ ...store, operation: 'delete' });
+  assert.throws(() => first.changeStoreStatus({ ...store, operation: 'restore' }), /已有变更/);
+  assert.throws(() => first.changeStoreStatus({ ...deleted, scope: 'business', operation: 'restore' }), /找不到该门店/);
+  first.close();
+
+  const db = createSemantics(path);
+  t.after(() => db.close());
+  const archived = db.workspace('demo', dataset.id);
+  assert.equal(archived.store, undefined);
+  assert.equal(archived.deletedBinding, true);
+  assert.deepEqual(archived.stores.map(({ id }) => id), [other.id]);
+  assert.deepEqual(archived.deletedStores.map(({ id }) => id), [store.id]);
+  assert.deepEqual(db.workspace('demo', undefined, other.id).entries.map(({ id }) => id), [otherEntry.id]);
+  assert.throws(() => db.resolve({ taskId: randomUUID(), dataset, context }), /恢复门店后可继续分析/);
+  assert.throws(() => db.bind({ datasetId: dataset.id, storeId: other.id, scope: 'demo', label: '另一家门店' }), /已绑定到另一家门店/);
+
+  const restored = db.changeStoreStatus({ ...deleted, operation: 'restore' });
+  assert.equal(restored.id, store.id);
+  assert.equal(db.workspace('demo', dataset.id).binding?.storeId, store.id);
+  assert.deepEqual(db.workspace('demo', dataset.id).entries.map(({ id }) => id), [entry.id]);
+  assert.equal(db.resolve({ taskId: randomUUID(), dataset, context }).context.storeId, store.id);
+});
+
+test('选择门店后分析按真实订单归属锁定，空门店可读取档案且不会查到其他店的订单', (t) => {
+  const db = openDatabase(t, false);
+  const demo = demoDataset('orders');
+  const first = db.workspace('demo', demo.id).store!;
+  const second = db.saveStore({ name: first.name, scope: 'demo', timeZone: 'Asia/Shanghai' });
+  const { bindings } = db.analysisStores();
+  assert.equal(bindings[demo.id], first.id);
+  const empty = emptyStoreDataset(second);
+  db.saveEntry(first.id, { kind: 'knowledge', title: '一店术语', description: '一店资料', status: 'enabled' });
+  db.saveEntry(second.id, { kind: 'knowledge', title: '二店术语', description: '二店资料', status: 'enabled' });
+  const firstContext = { ...makeContext(demo, 7, 'revenue'), analysisStoreId: first.id };
+  const secondContext = { ...makeContext(empty, 7, 'revenue'), analysisStoreId: second.id };
+  const taskId = randomUUID();
+  const analyze = (dataset: Dataset, context: typeof firstContext, id = taskId) =>
+    db.analyzeRound({ taskId: id, roundId: randomUUID(), title: '查看营业额', dataset, context });
+  assert.throws(() => analyze(demo, { ...firstContext, analysisStoreId: second.id }), /不属于所选门店/);
+  assert.ok(analyze(demo, firstContext).snapshot.entries.some(({ entry }) => entry.title === '一店术语'));
+  assert.throws(() => analyze(empty, secondContext), /该任务属于其他门店/);
+  assert.throws(() => analyze({ ...empty, orders: demo.orders }, secondContext, randomUUID()), /不属于所选门店/);
+  const other = analyze(empty, secondContext, randomUUID());
+  assert.deepEqual(other.snapshot.entries.map(({ entry }) => entry.title), ['二店术语']);
+  assert.equal(other.report?.summary.current.orders, null);
+  assert.equal(other.report?.context.storeId, second.id);
+  const task: AnalysisTask = { id: taskId, prompt: '查看营业额', context: firstContext, storeId: first.id, messages: [] };
+  assert.ok(taskBelongsToStore(task, first.id, bindings));
+  assert.ok(!taskBelongsToStore(task, second.id, bindings));
+  assert.ok(!taskBelongsToStore({ ...task, context: secondContext }, first.id, bindings));
 });
 
 test('模糊诉求与门店词汇可区分，别名与时段冲突需要澄清', (t) => {
@@ -224,6 +377,52 @@ function assistantChunks(id: string, content: string | ToolRequest | ToolRequest
     .map((choice) => `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 1795870000, model: 'test-local', choices: [{ index: 0, ...choice }] })}\n\n`)
     .join('') + 'data: [DONE]\n\n';
 }
+
+test('Pi 只收到所选门店的背景，并拒绝另一门店上传的 Excel', async (t) => {
+  const root = await testDirectory(t);
+  const received: string[] = [];
+  const model = await listen(createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(chunk);
+    received.push(Buffer.concat(chunks).toString());
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    response.end(assistantChunks(randomUUID(), '已查看当前门店资料。'));
+  }), t);
+  const handler = createPiHandler(undefined, root);
+  const host = await listen(createServer((request, response) => { void handler(request, response, () => response.writeHead(404).end()); }), t);
+  const client = randomUUID();
+  const post = (path: string, body: object) => fetch(host + path, { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Shop-Client': client }, body: JSON.stringify(body) });
+  const seed = await post('/api/semantics/analysis-stores', {});
+  const { value: { stores: [first] } } = await seed.json();
+  const second = (await (await post('/api/semantics/store', { scope: 'demo', name: first.name, timeZone: 'Asia/Shanghai' })).json()).value;
+  for (const [store, description] of [[first, 'only-store-A'], [second, 'only-store-B']]) {
+    assert.ok((await post('/api/semantics/entry', { storeId: store.id, input: { kind: 'knowledge', title: '内部术语', description, status: 'enabled' } })).ok);
+  }
+  const config = await post('/api/pi/save-model', { endpoint: model, model: 'test-local', protocol: 'openai-completions' });
+  const { models } = await config.json();
+  const modelId = models.find((item: { endpoint: string }) => item.endpoint === model).id;
+  const { utils, write } = await import('xlsx');
+  const workbook = utils.book_new();
+  utils.book_append_sheet(workbook, utils.aoa_to_sheet([['订单量'], [42]]), '当期订单');
+  const upload = await fetch(`${host}/api/pi/attachment?format=xlsx&storeId=${encodeURIComponent(first.id)}`, { method: 'POST',
+    headers: { 'Content-Type': 'application/octet-stream', 'X-Shop-Client': client }, body: write(workbook, { type: 'buffer', bookType: 'xlsx' }) });
+  assert.ok(upload.ok);
+  const { workbookId } = await upload.json();
+  const dataset = emptyStoreDataset(second);
+  const request = { id: randomUUID(), taskId: randomUUID(), modelId, dataset, prompt: '本店有哪些经营资料？',
+    context: { ...makeContext(dataset, 7, 'revenue'), analysisStoreId: second.id } };
+  const crossStore = await post('/api/pi/chat', { ...request, attachments: [{ workbookId, name: '订单.xlsx' }] });
+  assert.equal(crossStore.ok, false);
+  assert.match((await crossStore.json()).message, /工作表不属于当前门店/);
+  assert.equal(received.length, 0);
+  const sameStore = await post('/api/pi/chat', { ...request, attachments: [] });
+  assert.ok(sameStore.ok);
+  assert.match(await sameStore.text(), /已查看当前门店资料/);
+  assert.equal(received.length, 1);
+  assert.match(received[0], /only-store-B/);
+  assert.doesNotMatch(received[0], /only-store-A/);
+});
 
 test('原生工作区启动官方界面，调用模型和内置文件工具并保存会话', { timeout: 15_000 }, async (t) => {
   const root = await testDirectory(t);
@@ -483,6 +682,8 @@ test('看板与 Pi 的汇总一致，启用经验后 Pi 首项实际调用提前
   }
   const original = demoDataset('orders');
   const selected = makeContext(original, 7, 'revenue', { channel: '外卖', timeSlot: 'afternoon' });
+  const { store } = await semantic('workspace', { datasetId: original.id, scope: 'demo' });
+  for (const input of [...ownerSlots, ownerChannel]) await semantic('entry', { storeId: store.id, input });
   const workspace = await semantic('workspace', { datasetId: original.id, scope: 'demo' });
   const dashboard = queryMetrics(original, { ...selected, rules: profileRules(workspace.entries, selected.current) });
   const alias = await run(original, selected, '请分析下午茶时段平台外送营业额。');
@@ -577,6 +778,7 @@ test('规则路径先查汇总，同跌幅按订单量与客单价分流，缺�
 test('按轮次确认纠偏、版本冲突、重复提交、跨重启和撤回均保留本次的实际经历', async (t) => {
   const path = join(await testDirectory(t), 'business-semantics.sqlite');
   let db = createSemantics(path);
+  configureTestStore(db);
   const before = runRuleRound(db, 'channel');
   const learning = runRuleRound(db, 'orders');
   const content: FeedbackContent = { kind: 'diagnosis', verdict: 'corrected', dimension: 'channel',
@@ -711,6 +913,7 @@ test('行动回看分别读取同店两份订单，覆盖不足保持待验证�
     return { ...data, id, store: owner, source: { kind: 'import', filename: id + '.xlsx', sheet: '订单', hash: id, importedAt: '2026-12-01',
       normalizationVersion, timeZone: owner.timeZone } };
   };
+  configureTestStore(db, store.id);
   const source = bind('orders-v1', original);
   const follow = bind('orders-v2', following);
   const incomplete = bind('incomplete', { ...following, completeDates: following.completeDates.slice(1) });
@@ -766,4 +969,184 @@ test('行动回看分别读取同店两份订单，覆盖不足保持待验证�
   assert.equal(downgraded.plan.title, '核对上次行动未达预期的条件');
   assert.ok(downgraded.decision.adopted);
   assert.equal(db.evolution.roundData(next.taskId, next.roundId)?.uses.find((use) => use.stage === 'action')?.status, 'adopted');
+});
+
+test('全局助手草稿按门店锁定，冲突整批回退，回执可重复读取，新分析采用已确认条目', async (t) => {
+  const root = await testDirectory(t);
+  const path = join(root, 'assistant.sqlite');
+  let db = createSemantics(path);
+  t.after(() => db.close());
+  const client = randomUUID();
+  const sessionId = randomUUID();
+  const demo = demoDataset('orders');
+  const storeId = demo.store.id;
+  const source = { sessionId, messageId: randomUUID(), label: '店主说明', excerpt: '下午茶 14:00–17:00，平台外送就是外卖' };
+  const target = { scope: 'demo' as const, storeId };
+  const original = db.saveEntry(storeId, { ...ownerSlots[2], startTime: '13:30' });
+  const event = { ...eventInput(), start: makeContext(demo, 7, 'orders').current.start,
+    end: makeContext(demo, 7, 'orders').current.start, status: 'enabled' as const };
+  let draft = db.assistant.propose(client, sessionId, target, [
+    { input: ownerSlots[2], sources: [source] },
+    { input: ownerChannel, sources: [source] },
+    { input: event, sources: [source] },
+    { input: { kind: 'metric_definition', title: '套餐销量', description: '套餐明细的数量求和', unit: '份', dataFields: '商品类型、数量' }, sources: [source] },
+  ]);
+  assert.equal(draft.items[0].current?.id, original.id);
+  assert.equal(db.workspace('demo', demo.id).entries.length, 1);
+  assert.throws(() => db.assistant.propose(client, sessionId, { scope: 'business', name: '另一门店', timeZone: 'Asia/Shanghai' },
+    [{ input: ownerSlots[2], sources: [source] }], draft.id), /锁定门店/);
+  const context = makeContext(demo, 7, 'orders');
+  const analysisBefore = db.resolve({ taskId: randomUUID(), dataset: demo, context, explicit: true });
+  const request = { id: draft.id, sessionId, version: draft.version, selected: draft.items.map(({ id }) => id), requestId: randomUUID() };
+  db.saveEntry(storeId, { ...original, startTime: '13:00' }, original.id, original.version);
+  assert.throws(() => db.assistant.confirm(client, request), /当前配置已变化/);
+  assert.equal(db.workspace('demo', demo.id).entries.length, 1);
+  assert.equal(db.assistant.state(client, sessionId).receipt, null);
+
+  db.close();
+  db = createSemantics(path);
+  assert.deepEqual(db.assistant.state(randomUUID(), sessionId), { draft: null, receipt: null });
+  assert.equal(db.assistant.state(client, sessionId).draft?.version, draft.version);
+  draft = db.assistant.refresh(client, request);
+  assert.equal(draft.items[0].current?.startTime, '13:00');
+  const confirmed = { ...request, version: draft.version };
+  const receipt = db.assistant.confirm(client, confirmed);
+  assert.deepEqual(db.assistant.confirm(client, confirmed), receipt);
+  assert.deepEqual(db.assistant.state(client, sessionId), { draft: null, receipt });
+  assert.deepEqual(receipt.items.map(({ operation }) => operation), ['updated', 'created', 'created', 'created']);
+  const saved = db.workspace('demo', demo.id).entries;
+  assert.equal(saved.length, 4);
+  assert.equal(saved.every((item) => item.origin === 'assistant' && item.assistantSources?.[0]?.sessionId === sessionId), true);
+  assert.equal(db.getSnapshot(analysisBefore.id)?.context.rules?.slots.afternoon?.start, 810);
+  const analysisAfter = db.resolve({ taskId: randomUUID(), dataset: demo, context, expression: '查下午茶时段平台外送订单', explicit: false });
+  assert.equal(analysisAfter.context.filters.timeSlot, 'afternoon');
+  assert.equal(analysisAfter.context.filters.channel, '外卖');
+  assert.equal(analysisAfter.context.rules?.slots.afternoon?.start, 840);
+  assert.ok(analysisAfter.entries.some(({ entry }) => entry.title === event.title));
+
+  const newSession = randomUUID();
+  const newSource = { ...source, sessionId: newSession };
+  const newTarget = { scope: 'business' as const, name: '未导入订单的门店', timeZone: 'Asia/Shanghai' };
+  const newDraft = db.assistant.propose(client, newSession, newTarget, [
+    { input: ownerChannel, sources: [newSource] },
+    { input: { kind: 'event', title: '暂停下午茶' }, questions: ['暂停的具体日期是哪天？'], sources: [newSource] },
+  ]);
+  const newRequest = { id: newDraft.id, sessionId: newSession, version: newDraft.version, selected: newDraft.items.map(({ id }) => id), requestId: randomUUID() };
+  assert.throws(() => db.assistant.confirm(client, newRequest), /需要先核对/);
+  assert.equal(db.analysisStores().stores.some(({ name }) => name === newTarget.name), false);
+  const partial = db.assistant.confirm(client, { ...newRequest, selected: [newDraft.items[0].id] });
+  assert.equal(partial.createdStore, true);
+  assert.equal(db.workspace('business', undefined, partial.store.id).entries.length, 1);
+  assert.deepEqual(db.assistant.state(client, newSession).draft?.target, { scope: 'business', storeId: partial.store.id });
+  assert.equal(db.assistant.state(client, newSession).draft?.items.length, 1);
+  const continued = db.assistant.propose(client, newSession, { scope: 'business', storeId: partial.store.id },
+    [{ input: { ...event, title: '暂停下午茶' }, sources: [newSource] }], newDraft.id);
+  assert.equal(continued.items.length, 1);
+  assert.equal(continued.items[0].issue, undefined);
+  assert.equal(continued.items[0].questions, undefined);
+  const renamed = db.assistant.propose(client, newSession, { scope: 'business', storeId: partial.store.id }, [], continued.id,
+    { name: '新店名', timeZone: 'Asia/Tokyo', sources: [newSource] });
+  assert.equal(db.requireActiveStore(partial.store.id).name, newTarget.name);
+  const storeReceipt = db.assistant.confirm(client, { id: renamed.id, sessionId: newSession, version: renamed.version,
+    selected: [renamed.storeFill!.id], requestId: randomUUID() });
+  assert.equal(storeReceipt.updatedStore, true);
+  assert.equal(storeReceipt.store.name, '新店名');
+  assert.equal(storeReceipt.store.assistantSources?.[0].sessionId, newSession);
+  assert.equal(db.assistant.state(client, newSession).draft?.items.length, 1);
+  db.assistant.deleteSession(randomUUID(), newSession);
+  assert.deepEqual(db.assistant.state(client, newSession).receipt, storeReceipt);
+  db.assistant.deleteSession(client, newSession);
+  db.assistant.deleteSession(client, newSession);
+  assert.deepEqual(db.assistant.state(client, newSession), { draft: null, receipt: null });
+  assert.equal(db.requireActiveStore(partial.store.id).name, '新店名');
+  assert.equal(db.workspace('business', undefined, partial.store.id).entries.length, 1);
+  assert.deepEqual(db.assistant.state(client, sessionId).receipt, receipt);
+});
+
+test('全局助手自动处理填写与功能问答，保留草稿直至删除会话', async (t) => {
+  const root = await testDirectory(t);
+  let turns = 0;
+  let excerptId = '';
+  const model = await listen(createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString());
+    assert.deepEqual(body.tools.map(({ function: tool }: { function: { name: string } }) => tool.name).sort(),
+      ['ask_user', 'draft_business_background', 'query_workbook', 'read_attachment', 'read_store_background', 'search_help']);
+    const userContent = body.messages.findLast(({ role }: { role: string }) => role === 'user').content;
+    const user = JSON.parse(typeof userContent === 'string' ? userContent : userContent.find(({ type }: { type: string }) => type === 'text').text);
+    turns += 1;
+    let content: ToolRequest | string;
+    assert.equal(user.mode, 'auto');
+    if (turns === 1) {
+      assert.equal(user.target.name, '新开的店');
+      assert.equal(user.context.hasOrders, false);
+      assert.equal(user.catalog[0].name, '手册.md');
+      assert.doesNotMatch(JSON.stringify(body.messages), /14:00–17:00/);
+      content = { name: 'read_attachment', args: { id: user.catalog[0].id } };
+    } else if (turns === 2) {
+      const toolContent = body.messages.findLast(({ role }: { role: string }) => role === 'tool').content;
+      const payload = JSON.parse(typeof toolContent === 'string' ? toolContent : toolContent[0].text);
+      assert.match(payload.text, /14:00–17:00/);
+      excerptId = payload.id;
+      content = { name: 'draft_business_background', args: { items: [
+        { kind: 'slot', title: '下午茶时段', description: '营业手册说明', target: 'afternoon', startTime: '14:00', endTime: '17:00',
+          sources: [{ id: excerptId, excerpt: '14:00–17:00' }] },
+        { kind: 'event', title: '外卖暂停', description: '外卖暂停', target: '外卖暂停', channel: '外卖', questions: ['哪一天？'],
+          sources: [{ id: user.current.id, excerpt: '外卖暂停' }] },
+      ] } };
+    } else if (turns === 3) {
+      assert.match(JSON.stringify(body.messages.findLast(({ role }: { role: string }) => role === 'tool').content), /哪一天/);
+      content = { name: 'ask_user', args: { question: '外卖暂停是哪一天，几点开始和结束？' } };
+    } else {
+      assert.equal(user.current.text, '如何配置模型？');
+      assert.deepEqual(user.catalog, []);
+      assert.ok(user.currentDraft.items.length);
+      content = '从应用右上角打开设置，选择新增模型。';
+    }
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    response.end(assistantChunks(randomUUID(), content));
+  }), t);
+  const handler = createPiHandler(undefined, root);
+  const host = await listen(createServer((request, response) => { void handler(request, response, () => response.writeHead(404).end()); }), t);
+  const headers = { 'Content-Type': 'application/json', 'X-Shop-Client': randomUUID() };
+  const post = (path: string, body: object) => fetch(host + '/api/' + path, { method: 'POST', headers, body: JSON.stringify(body) });
+  const sessionId = randomUUID();
+  const base = { sessionId, context: { page: 'dashboard', hasOrders: false }, history: [], attachments: [], previousAttachments: [] };
+  async function stream(body: object) {
+    const response = await post('pi/assistant', { ...base, messageId: randomUUID(), ...body });
+    assert.ok(response.ok);
+    return (await response.text()).trim().split('\n').map((item) => JSON.parse(item));
+  }
+
+  const offline = await stream({ mode: 'auto', prompt: '如何配置模型？' });
+  assert.equal(offline.at(-1).fallback, true);
+  assert.equal(offline.at(-1).help[0], 'settings');
+  assert.equal((await stream({ mode: 'auto', prompt: '怎么设置下午茶时段？' })).at(-1).help[0], 'slots');
+  const target = { scope: 'business', name: '新开的店', timeZone: 'Asia/Shanghai' };
+  assert.match((await stream({ mode: 'auto', target, prompt: '帮我记录门店营业时间' })).at(-1).message, /配置模型/);
+  const { models } = await (await post('pi/save-model', { endpoint: model, model: 'test-local', protocol: 'openai-completions' })).json();
+  const modelId = models.find((item: { endpoint: string }) => item.endpoint === model).id;
+  const messageId = randomUUID();
+  const prompt = '整理一下，外卖暂停也要记录';
+  const file = { name: '手册.md', text: '下午茶为 14:00–17:00。', truncated: true };
+  const events = await stream({ mode: 'auto', modelId, target, messageId, prompt, attachments: [file] });
+  const done = events.at(-1);
+  assert.equal(done.type, 'done', JSON.stringify(events));
+  assert.equal(turns, 3);
+  assert.ok(events.some(({ type, message }) => type === 'notice' && message.includes('已截取')));
+  assert.equal(done.question.question, '外卖暂停是哪一天，几点开始和结束？');
+  assert.equal(done.draft.items[0].sources[0].label, '手册.md');
+  assert.match(done.draft.items[1].issue, /临时事件需要/);
+  const help = await stream({ mode: 'auto', modelId, target, prompt: '如何配置模型？', draftId: done.draft.id,
+    history: [{ id: messageId, author: 'user', text: prompt }], previousAttachments: [{ messageId, file }] });
+  assert.equal(help.at(-1).mode, 'help');
+  assert.equal(help.at(-1).help[0], 'settings');
+  const state = (await (await post('semantics/assistant-state', { sessionId })).json()).value;
+  assert.equal(state.receipt, null);
+  assert.equal(state.draft.version, done.draft.version);
+  const directory = (await (await post('semantics/analysis-stores', {})).json()).value;
+  assert.equal(directory.stores.some(({ name }: { name: string }) => name === '新开的店'), false);
+  assert.ok((await post('semantics/assistant-delete-session', { sessionId })).ok);
+  assert.deepEqual((await (await post('semantics/assistant-state', { sessionId })).json()).value, { draft: null, receipt: null });
 });

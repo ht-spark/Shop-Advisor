@@ -1,6 +1,6 @@
 import type { ActionDecision, ActionPlan, ExperienceUse, RecallCandidate } from './evolution';
 import type { SemanticSnapshot } from './semantics';
-import { datesIn, formatMetric, formatRange, incompleteNotice, isComparable, percentChange, queryBreakdown, queryMetrics, shiftDate, slotLabel, timeSlots, type Context, type Dataset, type DetailRow, type Dimension, type Order, type Scene, type Summary } from './orders';
+import { datesIn, formatMetric, formatMinuteRange, formatRange, incompleteNotice, isComparable, percentChange, queryBreakdown, queryMetrics, shiftDate, slotLabel, timeSlots, type Context, type Dataset, type DetailRow, type Dimension, type Order, type Scene, type Summary, type TimeSlot } from './orders';
 
 const store = { id: 'qingchuang-wensan', name: '晴窗咖啡（文三路店）' };
 const range = { start: '2026-10-30', end: '2026-11-26' };
@@ -73,11 +73,12 @@ export type Report = {
 };
 
 export function selectDimension(context: Context, summary: Summary): Dimension {
-  if (context.metric === 'orders') return 'time_slot';
+  const orderDimension = context.rules?.ownerConfigured && !Object.keys(context.rules.slots).length ? 'channel' : 'time_slot';
+  if (context.metric === 'orders') return orderDimension;
   if (context.metric === 'ticket') return 'product_mix';
   const ordersChange = Math.abs(percentChange(summary.current.orders, summary.previous.orders) ?? 0);
   const ticketChange = Math.abs(percentChange(summary.current.ticket, summary.previous.ticket) ?? 0);
-  return ordersChange >= ticketChange ? 'time_slot' : 'product_mix';
+  return ordersChange >= ticketChange ? orderDimension : 'product_mix';
 }
 
 export function describeInsight(summary: Summary, dimension: Dimension, rows: DetailRow[]): Insight {
@@ -221,16 +222,23 @@ export function reviewAction(report: Report): { text: string; call: Call } {
       channel: (row + day) % 3 === 0 ? '外卖' : '门店', type: (row + day) % count < [17, 20, 17][day] ? 'bundle' : 'single' };
   }));
   const dataset = { ...original, orders: [...original.orders, ...followUpOrders], completeDates: [...original.completeDates, ...datesIn(sampleRange)] };
-  const context = { ...report.context, current: sampleRange, previous: baseline };
+  const filters = { ...report.context.filters };
+  if (report.dimension === 'channel' && !filters.channel && report.insight.series) {
+    filters.channel = report.insight.series.label.replace(/订单量$/, '');
+  }
+  if (report.dimension === 'time_slot' && !filters.timeSlot && !filters.timeRange) {
+    filters.timeSlot = (Object.keys(timeSlots) as TimeSlot[]).find((key) => report.insight.series?.label === `${slotLabel(key, report.context.rules)}订单量`)
+      ?? (report.context.rules?.ownerConfigured ? '' : 'afternoon');
+  }
+  const context = { ...report.context, current: sampleRange, previous: baseline, filters };
   const summary = queryMetrics(dataset, context);
   const productMix = report.dimension === 'product_mix';
-  const rows = queryBreakdown(dataset, context, summary, productMix ? 'product_mix' : 'time_slot');
-  const slot = report.context.filters.timeSlot || 'afternoon';
-  const selected = productMix ? rows[0] : rows.find((row) => row.label === slotLabel(slot, context.rules));
-  const metric = productMix ? '组合订单占比' : `${slot === 'afternoon' ? '下午' : timeSlots[slot]}订单量`;
+  const combos = productMix ? queryBreakdown(dataset, context, summary, 'product_mix')[0] : undefined;
+  const scope = filters.timeSlot ? slotLabel(filters.timeSlot, context.rules) : filters.timeRange ? formatMinuteRange(filters.timeRange) : filters.channel;
+  const metric = productMix ? '组合订单占比' : `${scope}订单量`;
   const unit = productMix ? '%' : ' 单';
-  const current = productMix ? selected?.currentShare ?? null : selected?.current ?? null;
-  const previous = productMix ? selected?.previousShare ?? null : selected?.previous ?? null;
+  const current = productMix ? combos?.currentShare ?? null : summary.current.orders;
+  const previous = productMix ? combos?.previousShare ?? null : summary.previous.orders;
   const value = (amount: number | null) => amount === null ? '缺失' : `${Number(amount.toFixed(1))}${unit}`;
   return {
     text: `模拟回看 ${formatRange(sampleRange, true)}。${metric}为 ${value(current)}，对应基线为 ${value(previous)}。行动效果待继续观察。`,

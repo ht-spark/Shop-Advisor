@@ -23,6 +23,7 @@ export async function validateOfficeFile(bytes: Buffer, format: 'docx' | 'xlsx')
 
 export async function extractAttachment(bytes: Buffer, format: Exclude<DocumentFormat, 'xlsx'>) {
   const parts: string[] = [];
+  const unreadPages: number[] = [];
   let used = 0;
   let truncated = false;
   let hasContent = false;
@@ -53,7 +54,7 @@ export async function extractAttachment(bytes: Buffer, format: Exclude<DocumentF
         const { items } = await page.getTextContent();
         const text = items.map((item) => 'str' in item ? `${item.str}${item.hasEOL ? '\n' : ' '}` : '').join('').trim();
         page.cleanup();
-        if (!text) continue;
+        if (!text) { unreadPages.push(number); continue; }
         hasContent = true;
         if (!append(`${parts.length ? '\n\n' : ''}[第 ${number} 页]\n${text}`)) break;
       }
@@ -69,5 +70,5 @@ export async function extractAttachment(bytes: Buffer, format: Exclude<DocumentF
     append(text);
     if (!hasContent) throw new AttachmentError('文件中没有可读取的文字或单元格。');
   }
-  return { text: parts.join('').trimEnd() + (truncated ? omitted : ''), truncated };
+  return { text: parts.join('').trimEnd() + (truncated ? omitted : ''), truncated, unreadPages: unreadPages.length ? unreadPages : undefined };
 }

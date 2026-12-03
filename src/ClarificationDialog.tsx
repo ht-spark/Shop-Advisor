@@ -2,8 +2,9 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import type { Clarification } from './piApi';
 import { analysisMessageText } from './analysisCopy';
 
-export function ClarificationDialog({ question, open, canSubmit, error, onSubmit, onLater }: {
+export function ClarificationDialog({ question, open, canSubmit, error, onSubmit, onLater, unavailableMessage = '请先为此任务选择一个可用的分析模型，并确认原订单数据可用。' }: {
   question: Clarification; open: boolean; canSubmit: boolean; error?: string;
+  unavailableMessage?: string;
   onSubmit: (answer: string) => void; onLater: () => void;
 }) {
   const id = useId();
@@ -43,7 +44,7 @@ export function ClarificationDialog({ question, open, canSubmit, error, onSubmit
           <textarea rows={3} maxLength={500} value={reply} onChange={(event) => { setReply(event.target.value); setSelection(''); }} />
         </label>
         {error && <p className="clarification-error" role="alert">{analysisMessageText(error)}</p>}
-        {!canSubmit && <p className="clarification-error" role="status">请先为此任务选择一个可用的分析模型，并确认原订单数据可用。</p>}
+        {!canSubmit && <p className="clarification-error" role="status">{unavailableMessage}</p>}
         <div className="task-dialog-actions">
           <button type="button" className="button button-outline" onClick={onLater}>稍后回答</button>
           <button type="submit" className="button button-primary" disabled={!answer || !canSubmit}>提交并继续</button>

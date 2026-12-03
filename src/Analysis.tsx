@@ -13,11 +13,13 @@ import { latestMatching } from './analysisTrace';
 import { AnalysisProcess, showTrace, ToolTrace } from './AnalysisProcess';
 import { ComposerSkills } from './ComposerSkills';
 import { ComposerModels } from './ComposerModels';
+import { OptionPicker } from './OptionPicker';
 import { ComposerAttachments, ComposerUpload, submitComposerOnEnter } from './ComposerAttachments';
 import { ClarificationDialog } from './ClarificationDialog';
 import type { ThinkingLevel } from './modelOptions';
 import { actionFor, actionStatuses, type ActionStatus } from './demo';
 import { formatMetric, formatMinuteRange, formatRange, incompleteNotice, isComparable, metricKeys, metrics, percentChange, slotLabel, type Context, type Dataset } from './orders';
+import type { SemanticStore } from './semantics';
 import type { AnalysisState } from './useAnalysis';
 import { Delta } from './ui';
 import { attachmentAccept, readPiAttachment, type PiAttachment, type SavedModel, type SkillInfo, type UpdatePi } from './piApi';
@@ -193,15 +195,18 @@ function Evidence({ flow, context, liveCalls, openSemantics, importOrders, onSho
   );
 }
 
-export default function Analysis({ flow, dataset, context, skills, models, selectModel, thinkingLevel, selectThinkingLevel, updatePi, openSettings, headingRef, refreshSemantics, importOrders }: {
+export default function Analysis({ flow, dataset, context, stores, storeId, selectStore, storeLoading, storeError, skills, models, selectModel, thinkingLevel, selectThinkingLevel, updatePi, openSettings, headingRef, refreshSemantics, importOrders,
+  semantics, onSemantics, onSemanticsReturn, onMaintenanceStore, returnLabel, semanticsRevision }: {
   flow: AnalysisState; dataset: Dataset; context: Context; skills: SkillInfo[];
+  stores: SemanticStore[]; storeId?: string; selectStore: (id: string) => void; storeLoading: boolean; storeError: boolean;
   models: SavedModel[]; selectModel: (id: string) => void; updatePi: UpdatePi; openSettings: (trigger?: HTMLElement) => void;
   thinkingLevel?: ThinkingLevel; selectThinkingLevel: (level?: ThinkingLevel) => void;
   refreshSemantics: () => void;
   importOrders?: (trigger: HTMLElement) => void;
   headingRef: (heading: HTMLHeadingElement | null) => void;
+  semantics?: SemanticSelection; onSemantics: (selection?: SemanticSelection) => void; onSemanticsReturn: () => void;
+  onMaintenanceStore: (store?: SemanticStore) => void; returnLabel?: string; semanticsRevision: number;
 }) {
-  const [semantics, setSemantics] = useState<SemanticSelection>();
   const [reviewEvent, setReviewEvent] = useState(false);
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<PiAttachment[]>([]);
@@ -230,7 +235,6 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
   }, [headingRef]);
   const { task, messages, liveAnswer, liveCalls, notice, question, pending, analysisDataset } = flow;
   const name = task && taskTitle(task);
-  const activeContext = task?.context ?? context;
   const workbookNames = task?.workbooks?.map(({ name }) => name).join('、');
   const rounds = task?.rounds;
   const report = flow.active?.report;
@@ -248,6 +252,13 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
   }
   const openQuestion = useCallback(() => setDismissedQuestion(null), []);
   const selectedSkill = skills.some((item) => item.name === skill) ? skill : '';
+  const storeOptions = stores.map((store) => ({
+    value: store.id, label: store.name,
+    description: [store.scope === 'demo' ? '演示' : undefined,
+      stores.some((item) => item.id !== store.id && item.name === store.name && item.scope === store.scope) ? store.id.slice(0, 8) : undefined].filter(Boolean).join(' · ') || undefined,
+  }));
+  const storeName = storeOptions.find((item) => item.value === storeId)?.label;
+  const ready = Boolean(storeId && analysisDataset && !storeLoading && !storeError);
 
   useLayoutEffect(() => { following.current = true; }, [task?.id]);
   useLayoutEffect(() => {
@@ -284,12 +295,14 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
   }
 
   const openSemantics = useCallback((selection: SemanticSelection = {}) => {
-    setSemantics(selection);
+    onSemantics({ storeId, scope: stores.find(({ id }) => id === storeId)?.scope, ...selection });
     if (compact) setSidebarVisible(false);
-  }, [compact]);
+  }, [compact, onSemantics, storeId, stores]);
+
+  useEffect(() => { if (semantics && compact) setSidebarVisible(false); }, [semantics, compact]);
 
   function closeSemantics() {
-    setSemantics(undefined);
+    onSemanticsReturn();
     window.requestAnimationFrame(() => title.current?.focus({ preventScroll: true }));
   }
 
@@ -325,7 +338,7 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
 
   function switchTask(id?: string) {
     if (reading) return;
-    if (semantics) closeSemantics();
+    if (semantics) onSemantics();
     if (id === task?.id && id) {
       if (compact) closeSidebar();
       return;
@@ -338,6 +351,11 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
     clearComposer();
     if (compact) setSidebarVisible(false);
     window.requestAnimationFrame(() => (id || compact ? title.current : questionField.current)?.focus({ preventScroll: true }));
+  }
+
+  function switchStore(id: string) {
+    if (id === storeId || reading) return;
+    selectStore(id);
   }
 
   function closeTaskDialog(deleted = false) {
@@ -360,7 +378,7 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
 
   function send(event: FormEvent) {
     event.preventDefault();
-    if ((!input.trim() && !attachments.length) || question || pending || reading) return;
+    if (!ready || (!input.trim() && !attachments.length) || question || pending || reading) return;
     if (!flow.model && attachments.length) { openSettings(); return; }
     if (flow.model && !flow.model.vision && attachments.some((file) => 'data' in file)) {
       setAttachmentError('当前模型不支持图片输入，请切换模型或移除图片。');
@@ -379,10 +397,10 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
     if (files.length + attachments.length > 3) { setAttachmentError('每条消息最多添加 3 个附件。'); return; }
     setReading(true);
     setAttachmentError('');
-    const results = await Promise.allSettled(files.map(readPiAttachment));
+    const results = await Promise.allSettled(files.map((file) => readPiAttachment(file, storeId)));
+    setReading(false);
     setAttachments((current) => [...current, ...results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])]);
     setAttachmentError(results.flatMap((result) => result.status === 'rejected' ? [String(result.reason?.message ?? result.reason)] : []).join(' '));
-    setReading(false);
   }
 
   const composer = (
@@ -396,15 +414,19 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
         {attachmentError && <p className="form-error" role="alert">{attachmentError}</p>}
         <div className="composer-footer">
           <div className="composer-tools">
-            <ComposerUpload accept={attachmentAccept} disabled={pending || reading || Boolean(question)} onFiles={addFiles} />
+            <ComposerUpload accept={attachmentAccept} disabled={!ready || pending || reading || Boolean(question)} onFiles={addFiles} />
             <ComposerSkills skills={skills} selected={selectedSkill} onSelect={setSkill} updatePi={updatePi}
               disabled={Object.values(flow.activities).some((activity) => activity.engine === 'pi')} modelEnabled={Boolean(flow.model)} />
+            <OptionPicker variant="store" label="分析门店" icon={<Store size={15} aria-hidden="true" />} value={storeId ?? ''}
+              options={storeOptions} summary={storeName ?? (storeLoading ? '读取门店…' : '选择门店')} disabled={reading || storeLoading}
+              onChange={switchStore} footer={{ label: storeError ? '重新读取门店' : '管理门店', icon: <Store size={15} aria-hidden="true" />,
+                onClick: () => storeError ? refreshSemantics() : openSemantics() }} />
           </div>
           <div className="composer-submit">
             <ComposerModels models={models} model={flow.model} onSelect={(id) => { selectModel(id); setAttachmentError(''); }}
               thinkingLevel={thinkingLevel} selectThinkingLevel={selectThinkingLevel} openSettings={openSettings} />
             {flow.generating ? <button type="button" className="button button-outline send-question" aria-label="停止生成" onClick={flow.stop}><Square size={13} fill="currentColor" aria-hidden="true" /></button>
-              : <button type="submit" className="button button-primary send-question" aria-label="发送经营问题" disabled={(!input.trim() && !attachments.length) || Boolean(question) || pending || reading}><ArrowUp size={19} aria-hidden="true" /></button>}
+              : <button type="submit" className="button button-primary send-question" aria-label="发送经营问题" disabled={!ready || (!input.trim() && !attachments.length) || Boolean(question) || pending || reading}><ArrowUp size={19} aria-hidden="true" /></button>}
           </div>
         </div>
       </div>
@@ -418,8 +440,8 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
         workspace={semantics && (semantics.tab === 'experience' ? 'experience' : 'semantics')} />
       {compact && sidebarVisible && <button type="button" className="task-sidebar-backdrop" aria-label="关闭任务侧栏" tabIndex={-1} onClick={closeSidebar} />}
       <section className="analysis-main" aria-labelledby={semantics ? 'semantic-title' : 'page-title'} inert={compact && sidebarVisible}>
-        {semantics ? <SemanticsWorkspace key={JSON.stringify(semantics)} dataset={analysisDataset ?? dataset} context={activeContext} selection={semantics}
-          close={closeSemantics} changed={refreshSemantics} openExperience={openSemantics} showTask={(id, roundId, relatedId) => {
+        {semantics ? <SemanticsWorkspace key={JSON.stringify(semantics)} dataset={analysisDataset ?? dataset} selection={semantics}
+          close={closeSemantics} returnLabel={returnLabel} revision={semanticsRevision} onStore={onMaintenanceStore} changed={refreshSemantics} openExperience={openSemantics} showTask={(id, roundId, relatedId) => {
             if (!flow.tasks.some((item) => item.id === id)) return false;
             switchTask(id);
             if (roundId) window.requestAnimationFrame(() => showTrace(roundId, relatedId));
@@ -433,7 +455,7 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
           <h1 id="page-title" tabIndex={-1} ref={captureTitle}>分析与建议</h1>
           {name && <span className="current-task-title" title={name}>{name}</span>}
           <div className="analysis-header-actions">
-            <button className="text-button native-workspace-open" type="button" aria-haspopup="dialog" aria-label="原生工作区" title="原生工作区" onClick={() => setNativeOpen(true)}>
+            <button className="text-button native-workspace-open" type="button" aria-haspopup="dialog" aria-label="原生工作区" title="原生工作区" disabled={!ready} onClick={() => setNativeOpen(true)}>
               <Terminal size={17} aria-hidden="true" /><span>原生工作区</span>
             </button>
             {hasDiagnosis && <button className="text-button diagnosis-toggle" type="button" aria-controls="diagnosis-result" aria-expanded={diagnosisOpen}
@@ -447,9 +469,8 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
             <div className="analysis-start composer-measure">
               <h2>今天想分析什么？</h2>
               {composer}
-              <p className="analysis-context"><Store size={15} aria-hidden="true" /><span>{dataset.store.name}</span><span>{formatRange(context.current, true)}</span></p>
               <div className="starter-questions">{starterQuestions.map((question) => (
-                <button type="button" className="text-button" key={question} onClick={() => flow.send(question)}>{question}<ArrowRight size={14} aria-hidden="true" /></button>
+                <button type="button" className="text-button" key={question} disabled={!ready} onClick={() => flow.send(question)}>{question}<ArrowRight size={14} aria-hidden="true" /></button>
               ))}</div>
             </div>
           </div>
@@ -461,8 +482,7 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
                 following.current = list.scrollHeight - list.clientHeight - list.scrollTop <= 48;
               }}>
                 <div className="chat-measure chat-history">
-                  <p className="analysis-context">{workbookNames ? <><Paperclip size={15} aria-hidden="true" /><span title={workbookNames}>上传的 Excel · {workbookNames}</span></>
-                    : <><Store size={15} aria-hidden="true" /><span>{activeContext.storeName}</span><span>{formatRange(activeContext.current, true)}</span></>}</p>
+                  {workbookNames && <p className="analysis-context"><Paperclip size={15} aria-hidden="true" /><span title={workbookNames}>上传的 Excel · {workbookNames}</span></p>}
                   <div className="message-list" role="log" aria-label="经营对话记录">
                     {messages.map((message, index) => <Fragment key={`${task.id}-${index}`}>
                       {renderRounds(index)}
@@ -505,9 +525,9 @@ export default function Analysis({ flow, dataset, context, skills, models, selec
         )}
         </>}
       </section>
-      {nativeOpen && <Suspense fallback={null}><NativeWorkspace modelId={flow.model?.id} thinkingLevel={thinkingLevel} onClose={() => setNativeOpen(false)} /></Suspense>}
+      {nativeOpen && storeId && <Suspense fallback={null}><NativeWorkspace key={storeId} storeId={storeId} modelId={flow.model?.id} thinkingLevel={thinkingLevel} onClose={() => setNativeOpen(false)} /></Suspense>}
       {!semantics && question && <ClarificationDialog key={question.id} question={question} open={!nativeOpen && !pending && !operation && dismissedQuestion !== question.id}
-        canSubmit={Boolean(analysisDataset && (!task?.clarification || flow.model))} error={notice}
+        canSubmit={Boolean(ready && (!task?.clarification || flow.model))} error={notice}
         onSubmit={(answer) => { following.current = true; flow.send(answer); }}
         onLater={() => { setDismissedQuestion(question.id); requestAnimationFrame(() => clarifyButton.current?.focus({ preventScroll: true })); }} />}
       {!semantics && reviewEvent && task?.memoryNote && task.diagnosis && <TaskEventEditor task={task} report={task.diagnosis.report} note={task.memoryNote}

@@ -1,8 +1,24 @@
 import type { RecallCandidate } from './evolution';
-import { includesDate, metricDefinitions, slotBounds, type Context, type DateRange, type Dimension, type Metric, type Scene, type SemanticRules, type TimeSlot } from './orders';
+import type { AssistantSource } from './assistantProtocol';
+import { includesDate, slotBounds, type Context, type DateRange, type Dataset, type Dimension, type Metric, type Scene, type SemanticRules, type TimeSlot } from './orders';
 
 export type DataScope = 'demo' | 'business';
-export type SemanticStore = { id: string; name: string; timeZone: string; scope: DataScope; version: number; updatedAt: string };
+export type SemanticStore = { id: string; name: string; timeZone: string; scope: DataScope; version: number; updatedAt: string; deletedAt?: string; assistantSources?: AssistantSource[] };
+export type AnalysisStores = { stores: SemanticStore[]; bindings: Record<string, string> };
+const emptyDatasetPrefix = 'store-empty-';
+export const emptyStoreDatasetId = (storeId: string) => emptyDatasetPrefix + storeId;
+export const isEmptyStoreDataset = (datasetId: string) => datasetId.startsWith(emptyDatasetPrefix);
+
+export function emptyStoreDataset(store: SemanticStore): Dataset {
+  const end = new Intl.DateTimeFormat('sv-SE', { timeZone: store.timeZone || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).format();
+  return {
+    id: emptyStoreDatasetId(store.id), store,
+    source: store.scope === 'demo' ? { kind: 'demo', scene: 'orders' }
+      : { kind: 'import', filename: '暂无订单', hash: '', sheet: '', importedAt: '', timeZone: store.timeZone },
+    range: { start: end, end }, completeDates: [], orders: [],
+  };
+}
+
 export type EntryKind = 'knowledge' | 'metric_definition' | 'schedule' | 'slot' | 'channel' | 'product' | 'constraint' | 'fact' | 'event' | 'follow_up' | 'diagnosis' | 'action';
 export type EntryStatus = 'pending' | 'enabled' | 'disabled';
 export type EntryInput = {
@@ -14,11 +30,14 @@ export type EntryInput = {
 };
 export type EntrySource = { taskId: string; datasetId: string; title: string; evidence: string[]; roundId?: string; feedbackId?: string; feedbackVersion?: number };
 export type SemanticEntry = EntryInput & {
-  id: string; storeId: string; version: number; updatedAt: string; source?: EntrySource; origin?: 'demo' | 'owner' | 'task'; draftState?: 'pending' | 'review';
+  id: string; storeId: string; version: number; updatedAt: string; source?: EntrySource; assistantSources?: AssistantSource[];
+  origin?: 'demo' | 'owner' | 'task' | 'assistant'; draftState?: 'pending' | 'review';
   deletedAt?: string; rejectedAt?: string;
 };
 export type DatasetBinding = { datasetId: string; storeId: string; label: string; normalizationVersion: string; boundAt: string };
-export type SemanticWorkspace = { stores: SemanticStore[]; store?: SemanticStore; binding?: DatasetBinding; entries: SemanticEntry[] };
+export type SemanticWorkspace = {
+  stores: SemanticStore[]; deletedStores: SemanticStore[]; store?: SemanticStore; binding?: DatasetBinding; deletedBinding?: boolean; entries: SemanticEntry[];
+};
 export type SemanticMatch = { entry: SemanticEntry; intersections?: { current?: DateRange; previous?: DateRange } };
 export type SemanticSnapshot = {
   id: string; context: Context; metricVersion: string; storeVersion?: number; available: Dimension[]; entries: SemanticMatch[];
@@ -41,14 +60,6 @@ export function experienceStatus(entry: SemanticEntry) {
   if (entry.rejectedAt) return 'rejected';
   return entry.draftState ?? entry.status;
 }
-
-export const industryEntries = [
-  { id: 'coffee', title: '咖啡店经营', description: '观察订单量和客单价的变化，再检查时段、渠道和组合单结构。营业安排、售罄或推广变化需要结合门店记录核实。' },
-  { id: 'terms', title: '常用术语', description: '单量、单子对应订单量。流水、营收、销售额对应营业额。每单、均价对应客单价。' },
-  { id: 'channels', title: '销售渠道', description: '常见渠道包括门店和外卖。源表名称可以在门店档案映射到统一渠道。' },
-  { id: 'products', title: '商品和订单分类', description: '咖啡、非咖啡饮品、烘焙和套餐是常见商品分类。订单按组合单和单品单比较。' },
-  ...Object.entries(metricDefinitions).map(([id, metric]) => ({ id, title: metric.label, description: metric.definition, metric })),
-];
 
 export function normalizeTerm(value: string) {
   return value.normalize('NFKC').toLowerCase().replace(/\s/g, '');
@@ -86,7 +97,7 @@ export function intersection(a: DateRange, b: DateRange): DateRange | undefined 
 }
 
 export function profileRules(entries: SemanticEntry[], range: DateRange): SemanticRules {
-  const rules: SemanticRules = { channels: [], slots: {} };
+  const rules: SemanticRules = { channels: [], slots: {}, ownerConfigured: true };
   for (const item of entries) {
     if (item.status !== 'enabled' || (item.start && item.start > range.end) || (item.end && item.end < range.start)) continue;
     if (item.kind === 'channel' && item.alias && item.target) rules.channels.push({ raw: normalizeTerm(item.alias), canonical: item.target });
@@ -111,7 +122,7 @@ export function memoryMatches(item: SemanticEntry, context: Context, scene?: Sce
   if (item.kind === 'event' && item.source && scene && item.source.datasetId !== context.datasetId) return;
   if (item.startTime && item.endTime && (context.filters.timeSlot || context.filters.timeRange)) {
     const name = context.filters.timeSlot;
-    const slot = name && (context.rules?.slots[name] ?? (name === 'other' ? undefined : slotBounds[name]));
+    const slot = name && (context.rules?.slots[name] ?? (name === 'other' || context.rules?.ownerConfigured ? undefined : slotBounds[name]));
     const range = context.filters.timeRange ?? slot;
     if (range && (minuteOf(item.endTime) <= range.start || minuteOf(item.startTime) >= range.end)) return;
   }

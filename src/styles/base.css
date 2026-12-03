@@ -1,9 +1,10 @@
+/* Hallmark · shape: app screen · genre: modern-minimal · theme: ice white, slate blue, lemon · redesign: restyle · v2.0.0 */
 *, *::before, *::after { box-sizing: border-box; }
 html, body { overflow-x: clip; }
 html { scrollbar-color: var(--color-muted) var(--color-paper); scroll-padding-top: calc(100px + var(--space-md)); }
 body {
   margin: 0;
-  background: var(--color-paper);
+  background: var(--gradient-canvas) no-repeat var(--color-paper);
   color: var(--color-ink);
   font-family: var(--font-body);
   font-size: var(--text-md);
@@ -32,11 +33,11 @@ p, figure { margin: 0; }
 p { text-wrap: pretty; }
 svg { display: block; flex-shrink: 0; }
 [hidden] { display: none !important; }
-button, input { font: inherit; }
+button, input, select, textarea { font: inherit; }
 button { color: inherit; }
 summary { list-style: none; cursor: pointer; }
 summary::-webkit-details-marker { display: none; }
-button:disabled { opacity: 0.55; cursor: not-allowed; }
+:is(button, input, select, textarea):disabled { opacity: 0.55; cursor: not-allowed; }
 strong { font-weight: 650; }
 .visually-hidden {
   position: absolute;

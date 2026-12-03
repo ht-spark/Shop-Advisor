@@ -7,8 +7,8 @@ import '@xterm/xterm/css/xterm.css';
 import type { ThinkingLevel } from './modelOptions';
 import { streamNativeAgent, updateNativeAgent, uploadNativeFile } from './piApi';
 
-export default function NativeWorkspace({ modelId, thinkingLevel, onClose }: {
-  modelId?: string; thinkingLevel?: ThinkingLevel; onClose: () => void;
+export default function NativeWorkspace({ modelId, thinkingLevel, storeId, onClose }: {
+  modelId?: string; storeId: string; thinkingLevel?: ThinkingLevel; onClose: () => void;
 }) {
   const title = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -31,8 +31,22 @@ export default function NativeWorkspace({ modelId, thinkingLevel, onClose }: {
     if (!element) return;
     const cancel = new AbortController();
     const { signal } = cancel;
-    const terminal = new Terminal({ cursorBlink: true, fontFamily: 'Menlo, Consolas, monospace', fontSize: 13,
-      theme: { background: '#171b19', foreground: '#e5ece7', cursor: '#b6ebbd', selectionBackground: '#466550' },
+    const style = getComputedStyle(element);
+    const token = (name: string) => style.getPropertyValue(name).trim();
+    const ansi = {
+      red: token('--color-terminal-red'), green: token('--color-terminal-green'),
+      yellow: token('--color-terminal-yellow'), blue: token('--color-terminal-blue'),
+      magenta: token('--color-terminal-magenta'), cyan: token('--color-terminal-cyan'),
+    };
+    const terminal = new Terminal({ fontFamily: token('--font-outlier'), fontSize: 13, minimumContrastRatio: 4.5,
+      theme: {
+        ...ansi, brightRed: ansi.red, brightGreen: ansi.green, brightYellow: ansi.yellow,
+        brightBlue: ansi.blue, brightMagenta: ansi.magenta, brightCyan: ansi.cyan,
+        background: token('--color-native-terminal'), foreground: token('--color-ink'),
+        cursor: token('--color-focus'), cursorAccent: token('--color-paper-raised'),
+        selectionBackground: token('--color-paper-3'), black: token('--color-terminal-black'),
+        brightBlack: token('--color-terminal-muted'), white: token('--color-terminal-white'), brightWhite: token('--color-paper-raised'),
+      },
       linkHandler: { activate: (_event, uri) => {
         if (URL.canParse(uri) && ['https:', 'http:'].includes(new URL(uri).protocol)) window.open(uri, '_blank', 'noopener,noreferrer');
       } },
@@ -68,7 +82,7 @@ export default function NativeWorkspace({ modelId, thinkingLevel, onClose }: {
           if (end < input.length && /[\uD800-\uDBFF]/.test(input[end - 1])) end--;
           const chunk = input.slice(0, end);
           input = input.slice(end);
-          await updateNativeAgent('input', { id, data: chunk }, signal);
+          await updateNativeAgent('input', { id, data: chunk, storeId }, signal);
         }
       } catch (error) { fail(error); }
       finally { sending = false; }
@@ -80,7 +94,7 @@ export default function NativeWorkspace({ modelId, thinkingLevel, onClose }: {
       try {
         do {
           size = { cols: terminal.cols, rows: terminal.rows };
-          await updateNativeAgent('resize', { id, ...size }, signal);
+          await updateNativeAgent('resize', { id, ...size, storeId }, signal);
         } while (!signal.aborted && (size.cols !== terminal.cols || size.rows !== terminal.rows));
       } catch (error) { fail(error); }
       finally { resizing = false; }
@@ -104,7 +118,7 @@ export default function NativeWorkspace({ modelId, thinkingLevel, onClose }: {
       for (const file of files) {
         try {
           if (file.size > 32 * 1024 * 1024) throw new Error('单个文件不能超过 32 MB。');
-          paths.push((await uploadNativeFile(id, file, signal)).path);
+          paths.push((await uploadNativeFile(id, file, signal, storeId)).path);
         } catch (error) {
           if (signal.aborted) return;
           errors.push(`${file.name}：${error instanceof Error ? error.message : '上传失败。'}`);
@@ -116,7 +130,7 @@ export default function NativeWorkspace({ modelId, thinkingLevel, onClose }: {
       terminal.focus();
     };
 
-    void streamNativeAgent({ ...size, modelId, thinkingLevel }, (event) => {
+    void streamNativeAgent({ ...size, modelId, thinkingLevel, storeId }, (event) => {
       if (event.type === 'ready') {
         id = event.id;
         void sendInput('');
@@ -142,7 +156,7 @@ export default function NativeWorkspace({ modelId, thinkingLevel, onClose }: {
       observer.disconnect();
       terminal.dispose();
     };
-  }, [connection, modelId, thinkingLevel]);
+  }, [connection, modelId, thinkingLevel, storeId]);
 
   return (
     <dialog ref={dialog} className="native-workspace" aria-labelledby={title} onCancel={(event) => event.preventDefault()}>

@@ -1,28 +1,38 @@
 import type { ActionRecord, DraftSave, ExperienceChange, ExperienceDraft, ExperienceUse, Feedback, FeedbackRequest, ReviewInput, ReviewPlan, RoundEvolution } from './evolution';
 import type { Call, Confirmation, Report } from './demo';
-import { getClientId } from './piApi';
+import { getAssistantClientId, getClientId } from './piApi';
 import type { Context, Dataset } from './orders';
-import { normalizationVersion, type DataScope, type DatasetBinding, type EntryInput, type EntrySource, type SemanticEntry, type SemanticSnapshot, type SemanticStore, type SemanticWorkspace } from './semantics';
+import { normalizationVersion, type AnalysisStores, type DataScope, type DatasetBinding, type EntryInput, type EntrySource, type SemanticEntry, type SemanticSnapshot, type SemanticStore, type SemanticWorkspace } from './semantics';
+import type { FillConfirm, FillDraft, FillEdit, FillIdentity, FillReceipt, FillState, StoreFillEdit } from './assistantProtocol';
 
 export class SemanticRequestError extends Error {
-  constructor(message: string, readonly latest?: SemanticEntry | SemanticStore | Feedback | ExperienceDraft | ActionRecord) { super(message); }
+  constructor(message: string, readonly latest?: SemanticEntry | SemanticStore | Feedback | ExperienceDraft | ActionRecord, readonly status?: number) { super(message); }
 }
 
 async function request<T>(action: string, body: object, signal?: AbortSignal): Promise<T> {
   const response = await fetch(`${import.meta.env.BASE_URL}api/semantics/${action}`, {
     method: 'POST', signal,
-    headers: { 'Content-Type': 'application/json', 'X-Shop-Client': getClientId() },
+    headers: { 'Content-Type': 'application/json', 'X-Shop-Client': action.startsWith('assistant-') ? getAssistantClientId() : getClientId() },
     body: JSON.stringify(body),
   });
   if (!response.headers.get('content-type')?.includes('application/json')) throw new Error('无法连接本机业务语义服务。');
   const result = await response.json();
-  if (!response.ok) throw new SemanticRequestError(result.message, result.latest);
+  if (!response.ok) throw new SemanticRequestError(result.message, result.latest, response.status);
   return result.value;
 }
 
 export const scopeFor = (dataset: Dataset): DataScope => dataset.source.kind === 'demo' ? 'demo' : 'business';
 export const getWorkspace = (scope: DataScope, datasetId?: string, storeId?: string) => request<SemanticWorkspace>('workspace', { scope, datasetId, storeId });
+export const getAnalysisStores = () => request<AnalysisStores>('analysis-stores', {});
+export const getFillState = (sessionId: string) => request<FillState>('assistant-state', { sessionId });
+export const deleteAssistantSession = (sessionId: string) => request<null>('assistant-delete-session', { sessionId });
+export const previewFill = (input: FillIdentity & { version: number }) => request<FillDraft>('assistant-preview', input);
+export const editFill = (input: FillEdit) => request<FillDraft>('assistant-edit', input);
+export const editStoreFill = (input: StoreFillEdit) => request<FillDraft>('assistant-store-edit', input);
+export const confirmFill = (input: FillConfirm) => request<FillReceipt>('assistant-confirm', input);
 export const saveStore = (input: Pick<SemanticStore, 'name' | 'timeZone' | 'scope'> & Partial<Pick<SemanticStore, 'id' | 'version'>>) => request<SemanticStore>('store', input);
+export const changeStoreStatus = ({ id, version, scope }: SemanticStore, operation: 'delete' | 'restore') =>
+  request<SemanticStore>('store-status', { id, version, scope, operation });
 export const bindDataset = (dataset: Dataset, storeId: string) => request<DatasetBinding>('bind', {
   datasetId: dataset.id, storeId, scope: scopeFor(dataset),
   label: dataset.source.kind === 'demo' ? '咖啡店演示数据' : dataset.source.filename,

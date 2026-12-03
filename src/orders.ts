@@ -50,7 +50,7 @@ export type Dataset = {
 };
 
 export type MinuteRange = { start: number; end: number };
-export type SemanticRules = { channels: { raw: string; canonical: string }[]; slots: Partial<Record<TimeSlot, MinuteRange & { label: string }>> };
+export type SemanticRules = { ownerConfigured?: boolean; channels: { raw: string; canonical: string }[]; slots: Partial<Record<TimeSlot, MinuteRange & { label: string }>> };
 export type Filters = { channel: string; timeSlot: TimeSlot | ''; timeRange?: MinuteRange };
 export const allFilters: Filters = { channel: '', timeSlot: '' };
 export type Context = {
@@ -64,6 +64,7 @@ export type Context = {
   previous: DateRange;
   filters: Filters;
   rules?: SemanticRules;
+  analysisStoreId?: string;
   semanticContextId?: string;
   metricVersion?: string;
 };
@@ -132,8 +133,9 @@ export function orderSlot(minute: number, rules?: SemanticRules): TimeSlot {
     const range = rules?.slots[key];
     if (range && minute >= range.start && minute < range.end) return key;
   }
+  if (rules?.ownerConfigured) return 'other';
   for (const key of keys) {
-    const range = rules?.slots[key] ?? slotBounds[key];
+    const range = slotBounds[key];
     if (minute >= range.start && minute < range.end) return key;
   }
   return 'other';
@@ -146,7 +148,7 @@ export function formatMinuteRange(range: MinuteRange) {
 
 export function slotLabel(slot: TimeSlot, rules?: SemanticRules) {
   const range = rules?.slots[slot];
-  if (!range) return timeSlots[slot];
+  if (!range) return rules?.ownerConfigured && slot !== 'other' ? timeSlots[slot].split(' ')[0] : timeSlots[slot];
   return `${range.label} ${formatMinuteRange(range)}`;
 }
 
@@ -161,14 +163,18 @@ export function datasetOptions(dataset: Dataset, context?: Context) {
   const timeComplete = orders.every(({ minute }) => minute !== null);
   const typeComplete = orders.every(({ type }) => type !== null);
   const available: Dimension[] = [];
-  if (timeComplete) available.push('time_slot');
+  const rules = context?.rules;
+  const hasSlots = !rules?.ownerConfigured || Object.keys(rules.slots).length > 0;
+  if (timeComplete && hasSlots) available.push('time_slot');
   if (channelComplete) available.push('channel');
   if (typeComplete) available.push('product_mix');
   available.push('day');
   return {
     dimensions: available,
     channels: channelComplete ? [...new Set(orders.map(({ channel }) => canonicalChannel(channel, context?.rules)!))].sort((a, b) => a.localeCompare(b, 'zh-CN')) : [],
-    slots: timeComplete ? Object.keys(timeSlots).filter((slot): slot is TimeSlot => slot !== 'other' || orders.some(({ minute }) => orderSlot(minute!, context?.rules) === 'other')) : [],
+    slots: timeComplete && hasSlots ? (Object.keys(timeSlots) as TimeSlot[]).filter((slot) => slot === 'other'
+      ? orders.some(({ minute }) => orderSlot(minute!, rules) === 'other')
+      : !rules?.ownerConfigured || Boolean(rules.slots[slot])) : [],
   };
 }
 

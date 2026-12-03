@@ -3,15 +3,15 @@ import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import { datasetOptions, datesIn, dimensions, formatRange, includesDate, isDate, type Dataset, type DateRange } from './orders';
 import { downloadExample, downloadTemplate, fieldKeys, fields, makeDataset, mappingIssue, readOrderFile, sameVersion, suggestMapping, validateOrders, type ImportFile, type Mapping } from './orderImport';
 
-import { bindDataset, getWorkspace, saveStore } from './semanticsApi';
+import { bindDataset } from './semanticsApi';
 import type { SemanticStore } from './semantics';
 
 const steps = ['选择文件', '匹配字段', '校验预览', '确认启用'];
 const localTime = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short' });
 type OrderFile = Awaited<ReturnType<typeof readOrderFile>>;
-type Props = { datasets: Dataset[]; targetName: string; onClose: () => void; onActivate: (dataset: Dataset) => void; onSave: (dataset: Dataset) => Promise<void> };
+type Props = { store: SemanticStore; datasets: Dataset[]; targetName: string; onClose: () => void; onActivate: (dataset: Dataset) => void; onSave: (dataset: Dataset) => Promise<void> };
 
-export default function ImportOrders({ datasets, targetName, onClose, onActivate, onSave }: Props) {
+export default function ImportOrders({ store, datasets, targetName, onClose, onActivate, onSave }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const stageHeading = useRef<HTMLHeadingElement>(null);
@@ -26,13 +26,6 @@ export default function ImportOrders({ datasets, targetName, onClose, onActivate
   const [validation, setValidation] = useState<ReturnType<typeof validateOrders> | null>(null);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  const [store, setStore] = useState('');
-  const [storeId, setStoreId] = useState('');
-  const [timeZone, setTimeZone] = useState('Asia/Shanghai');
-  const [stores, setStores] = useState<SemanticStore[]>([]);
-  const selectedStore = stores.find((item) => item.id === storeId);
-  const zone = selectedStore?.timeZone ?? timeZone;
-  useEffect(() => { void getWorkspace('business').then((value) => setStores(value.stores)).catch(() => {}); }, []);
   const [range, setRange] = useState<DateRange>({ start: '', end: '' });
   const [coverage, setCoverage] = useState<'all' | 'selected' | ''>('');
   const [checkedDates, setCheckedDates] = useState<string[]>([]);
@@ -45,41 +38,23 @@ export default function ImportOrders({ datasets, targetName, onClose, onActivate
 
   useEffect(() => { stageHeading.current?.focus(); }, [step]);
 
-  const prior = file && sheetName ? datasets.find((dataset) => sameVersion(dataset, file, sheetName)) : undefined;
+  const prior = file && sheetName ? datasets.find((dataset) => dataset.store.id === store.id && sameVersion(dataset, file, sheetName)) : undefined;
   const mapped = mappingIssue(mapping);
   const rangeValid = isDate(range.start) && isDate(range.end) && range.start <= range.end;
   const days = useMemo(() => rangeValid ? datesIn(range) : [], [range, rangeValid]);
   const completeDates = coverage === 'all' ? days : days.filter((date) => checkedDates.includes(date));
   const canUseRange = rangeValid && (!validation?.dates || (includesDate(range, validation.dates.start) && includesDate(range, validation.dates.end)));
-  const candidate = file && sheet && validation && !validation.issues.length && (selectedStore || store.trim()) && canUseRange && completeDates.length > 0;
+  const candidate = file && sheet && validation && !validation.issues.length && canUseRange && completeDates.length > 0;
   const available = validation && file ? datasetOptions({
     id: '', store: { id: '', name: '' }, source: { kind: 'import', filename: file.name, hash: file.hash, sheet: sheetName, importedAt: '' },
     range: validation.dates ?? range, completeDates: validation.dates ? datesIn(validation.dates) : [], orders: validation.orders,
   }).dimensions.filter((dimension) => dimension !== 'day') : [];
 
-  function chooseStore(id: string, timeZone = 'Asia/Shanghai') {
-    setStoreId(id);
-    setTimeZone(timeZone);
-    setError('');
-    if (!file || !sheet) return;
-    try {
-      const checked = validateOrders(sheet, mapping, file.date1904, stores.find((item) => item.id === id)?.timeZone ?? timeZone);
-      setValidation(checked);
-      if (checked.dates && (checked.dates.start !== validation?.dates?.start || checked.dates.end !== validation?.dates?.end)) {
-        setRange(checked.dates);
-        setCheckedDates([]);
-        setCoverage('');
-      }
-    } catch {
-      setError('请输入有效的时区，例如 Asia/Shanghai。');
-    }
-  }
-
   async function activatePrior(item: Dataset) {
     if (saving) return;
     setSaving(true);
     try {
-      if (item.source.kind === 'import' && item.source.normalizationVersion) await bindDataset(item, item.store.id);
+      await bindDataset(item, store.id);
       onActivate(item);
     } catch (error) {
       setError(error instanceof Error ? error.message : '无法启用订单版本。');
@@ -134,7 +109,7 @@ export default function ImportOrders({ datasets, targetName, onClose, onActivate
   function next() {
     setError('');
     if (step === 1 && file && sheet) {
-      const checked = validateOrders(sheet, mapping, file.date1904);
+      const checked = validateOrders(sheet, mapping, file.date1904, store.timeZone);
       setValidation(checked);
       setRange(checked.dates ?? { start: '', end: '' });
       setCheckedDates([]);
@@ -148,11 +123,7 @@ export default function ImportOrders({ datasets, targetName, onClose, onActivate
     setError('');
     setSaving(true);
     try {
-      const checked = validateOrders(sheet, mapping, file.date1904, zone);
-      if (checked.issues.length || (checked.dates && (!includesDate(range, checked.dates.start) || !includesDate(range, checked.dates.end)))) throw new Error('请核对支付日期和确认的日期覆盖。');
-      const target = selectedStore ?? await saveStore({ name: store, timeZone: zone, scope: 'business' });
-      if (!selectedStore) { setStores((items) => [...items, target]); setStoreId(target.id); }
-      await onSave(await makeDataset(file, sheetName, target, range, completeDates, checked, mapping));
+      await onSave(await makeDataset(file, sheetName, store, range, completeDates, validation, mapping));
     } catch (error) {
       setError(error instanceof Error ? error.message : '本机保存失败，请重试。');
       setSaving(false);
@@ -162,7 +133,7 @@ export default function ImportOrders({ datasets, targetName, onClose, onActivate
   return (
     <dialog ref={dialog} className="import-dialog" aria-labelledby="import-heading" onCancel={(event) => { event.preventDefault(); if (!saving) onClose(); }}>
       <header className="import-heading">
-        <div><h2 id="import-heading">导入订单</h2><p>导入到「{targetName}」，支持 .xlsx 和 .csv，每行一笔订单</p></div>
+        <div><h2 id="import-heading">导入订单</h2><p>{store.name} / {targetName} · 支持 .xlsx 和 .csv，每行一笔订单</p></div>
         <button type="button" className="button button-icon" aria-label="关闭导入" disabled={saving} onClick={onClose}><X size={20} aria-hidden="true" /></button>
       </header>
       <ol className="import-steps" aria-label="导入进度">{steps.map((label, index) => <li key={label} aria-current={step === index ? 'step' : undefined} data-complete={index < step}><span>{index < step ? <Check size={13} aria-hidden="true" /> : index + 1}</span>{label}</li>)}</ol>
@@ -221,18 +192,13 @@ export default function ImportOrders({ datasets, targetName, onClose, onActivate
                 <ul>{validation.issues.slice(0, 40).map((issue, index) => <li key={index}>第 {issue.row} 行，{issue.column}。{issue.message}</li>)}</ul>
                 {validation.issues.length > 40 && <p>已列出前 40 处，修正后可继续校验。</p>}
               </div>
-            ) : <p className="form-caption">完全相同的订单只保留一次。下一步确认门店和完整日期。</p>}
+            ) : <p className="form-caption">完全相同的订单只保留一次。下一步确认完整日期。</p>}
           </>
         )}
         {step === 3 && (
           <>
             <div className="coverage-fields">
-              <label className="field">归属门店<select value={storeId} disabled={saving} onChange={(event) => chooseStore(event.target.value)}>
-                <option value="">创建门店</option>{stores.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.id.slice(0, 8)}</option>)}
-              </select></label>
-              {!selectedStore && <><label className="field">门店名称<input value={store} maxLength={120} placeholder="例如：晴窗咖啡" disabled={saving} onChange={(event) => setStore(event.target.value)} /></label>
-                <label className="field">门店时区<input value={timeZone} maxLength={80} disabled={saving} onChange={(event) => setTimeZone(event.target.value)} onBlur={() => chooseStore('', timeZone)} /></label></>}
-              {selectedStore && <p className="form-caption">门店时区 {selectedStore.timeZone}</p>}
+              <p className="form-caption">门店时区 {store.timeZone}</p>
               <label className="field">覆盖起始日<input type="date" value={range.start} max={range.end || undefined} onChange={(event) => setRange({ ...range, start: event.target.value })} /></label>
               <label className="field">覆盖截止日<input type="date" value={range.end} min={range.start || undefined} onChange={(event) => setRange({ ...range, end: event.target.value })} /></label>
             </div>

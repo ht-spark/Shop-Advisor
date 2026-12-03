@@ -2,8 +2,11 @@ import { ArrowLeft, FileSpreadsheet, LayoutDashboard, Pencil, Plus, Trash2 } fro
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { defaultBoard, type SavedBoard } from './boardLibrary';
 import type { Dataset } from './orders';
+import type { SemanticStore } from './semantics';
 
-export function DashboardLibrary({ boards, active, imports, presetDatasetId, close, create, edit, remove }: {
+export function DashboardLibrary({ workspaceId = 'workspace', titleId = 'page-title', store, boards, active, imports, presetDatasetId, close, create, edit, remove }: {
+  workspaceId?: string; titleId?: string;
+  store: SemanticStore;
   boards: SavedBoard[]; active: string; imports: Dataset[]; presetDatasetId?: string;
   close: () => void; create: (name: string, copyPreset: boolean) => void; edit: (id: string) => void;
   remove: (id: string) => void;
@@ -37,10 +40,10 @@ export function DashboardLibrary({ boards, active, imports, presetDatasetId, clo
     catch (reason) { setError(reason instanceof Error ? reason.message : '无法创建看板。'); }
   }
 
-  return <main id="workspace" className="workspace board-library">
+  return <main id={workspaceId} className="workspace board-library">
     <button type="button" className="text-button board-library-back" onClick={close}><ArrowLeft size={16} aria-hidden="true" />返回经营看板</button>
     <header className="board-library-header">
-      <h1 id="page-title" tabIndex={-1} ref={title}>智能看板</h1>
+      <div><h1 id={titleId} tabIndex={-1} ref={title}>智能看板</h1><p className="store-caption">{store.name}</p></div>
       <button ref={newButton} type="button" className="button button-primary" aria-expanded={creation === 'new'}
         onClick={(event) => openCreation(false, event.currentTarget)}><Plus size={17} aria-hidden="true" />新建看板</button>
     </header>
@@ -64,7 +67,7 @@ export function DashboardLibrary({ boards, active, imports, presetDatasetId, clo
             <h2>{board.name}</h2>
             {active === board.id && <span className="board-card-status">当前展示</span>}
           </div>
-          <p className="board-card-source"><FileSpreadsheet size={15} aria-hidden="true" /><span>{filename ?? (board.datasetId ? '找不到已绑定的订单文件' : '演示数据')}</span></p>
+          <p className="board-card-source"><FileSpreadsheet size={15} aria-hidden="true" /><span>{filename ?? (board.datasetId ? '找不到已绑定的订单文件' : store.scope === 'demo' ? '演示数据' : '暂无订单')}</span></p>
           {!preset && !board.plan && <p className="board-card-status">待配置图表</p>}
           <div className="board-card-actions">
             <button type="button" className="button button-outline" onClick={() => edit(board.id)}>

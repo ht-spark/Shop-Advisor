@@ -291,7 +291,7 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
     const context = round.context;
     const snapshot = round.report.semantics;
     const slot = context.filters.timeSlot;
-    const time = context.filters.timeRange ?? (slot && slot !== 'other' ? context.rules?.slots[slot] ?? slotBounds[slot] : undefined);
+    const time = context.filters.timeRange ?? (slot && slot !== 'other' ? context.rules?.slots[slot] ?? (context.rules?.ownerConfigured ? undefined : slotBounds[slot]) : undefined);
     const clock = (n: number) => `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
     const common = { status: 'pending' as const, verified: true, metric: context.metric, channel: context.filters.channel || undefined,
       ...(time ? { startTime: clock(time.start), endTime: clock(time.end) } : {}) };

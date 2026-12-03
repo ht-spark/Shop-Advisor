@@ -18,11 +18,12 @@ const progress = {
   validating: '正在核对字段并准备预览…',
 } as const;
 
-export function DashboardDesigner({ boardName, dataset, context, preset, initial, composerModels, rulesFor, close, onImport, onSave, onUnsavedChange }: {
+export function DashboardDesigner({ titleId = 'board-designer-title', boardName, dataset, context, preset, initial, composerModels, rulesFor, close, onImport, onSave, onUnsavedChange }: {
+  titleId?: string;
   boardName: string; dataset: Dataset; context: Context; preset: DashboardPlan; initial?: DashboardPlan; composerModels: ComponentProps<typeof ComposerModels>;
   rulesFor: (period: Period) => Context['rules']; close: () => void; onSave: (plan: DashboardPlan) => string | undefined;
   onUnsavedChange: (dirty: boolean) => void;
-  onImport: (trigger: HTMLElement) => void;
+  onImport?: (trigger: HTMLElement) => void;
 }) {
   const { model, thinkingLevel } = composerModels;
   const [history, setHistory] = useState<PiHistory>([]);
@@ -163,12 +164,12 @@ export function DashboardDesigner({ boardName, dataset, context, preset, initial
     setReading(false);
   }
 
-  return <section className="board-designer" aria-labelledby="board-designer-title">
+  return <section className="board-designer" aria-labelledby={titleId}>
     <header className="analysis-header board-designer-header">
-      <div className="board-editor-source"><h1 id="board-designer-title">{boardName}</h1>
-        <p>{dataset.source.kind === 'import' ? dataset.source.filename : '演示数据'}</p></div>
+      <div className="board-editor-source"><h1 id={titleId} tabIndex={-1}>{boardName}</h1>
+        <p>{context.storeName} · {dataset.source.kind === 'import' ? dataset.source.filename : '演示数据'}</p></div>
       <div className="board-card-actions">
-        <button className="button button-outline" type="button" onClick={(event) => onImport(event.currentTarget)}><Upload size={15} aria-hidden="true" />导入文件</button>
+        {onImport && <button className="button button-outline" type="button" onClick={(event) => onImport(event.currentTarget)}><Upload size={15} aria-hidden="true" />导入文件</button>}
         <button className="text-button" type="button" aria-label="返回智能看板" title="返回智能看板" onClick={close}><X size={18} aria-hidden="true" /></button>
       </div>
     </header>

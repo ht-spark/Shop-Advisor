@@ -5,8 +5,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { analyze, demoDataset, selectDimension, type Confirmation } from './src/demo';
 import { actionHistorySchema, createEvolution, evolutionSchema } from './businessEvolution';
 import type { ActionRecord, ExperienceDraft, Feedback, RecallCandidate } from './src/evolution';
+import { fillKinds, type AssistantSource, type AssistantTarget, type FillCandidate, type FillConfirm, type FillDraft, type FillEdit, type FillIdentity, type FillInput, type FillProposal, type FillReceipt, type FillState, type StoreFill, type StoreFillEdit, type StoreFillProposal } from './src/assistantProtocol';
 import { datasetOptions, dateCount, isComparable, isDate, metricKeys, metricVersion, percentChange, queryMetrics, sceneKeys, slotBounds, type Context, type Dataset, type Summary, type TimeSlot } from './src/orders';
-import { dayApplies, entryKinds, entryStatuses, experienceKinds, experienceStatus, industryEntries, matchingMetricDefinitions, matchingMetrics, memoryMatches, minuteOf, normalizationVersion, normalizeTerm, profileKinds, profileRules, type DatasetBinding, type DataScope, type EntryInput, type EntrySource, type SemanticEntry, type SemanticSnapshot, type SemanticStore, type SemanticWorkspace } from './src/semantics';
+import { dayApplies, emptyStoreDatasetId, isEmptyStoreDataset, entryKinds, entryStatuses, experienceKinds, experienceStatus, matchingMetricDefinitions, matchingMetrics, memoryKinds, memoryMatches, minuteOf, normalizationVersion, normalizeTerm, profileKinds, profileRules, type AnalysisStores, type DatasetBinding, type DataScope, type EntryInput, type EntrySource, type SemanticEntry, type SemanticSnapshot, type SemanticStore, type SemanticWorkspace } from './src/semantics';
 
 export class SemanticError extends Error {
   constructor(message: string, readonly status = 400, readonly latest?: SemanticEntry | SemanticStore | Feedback | ExperienceDraft | ActionRecord) { super(message); }
@@ -68,7 +69,7 @@ export function createSemantics(path: string) {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
   const schema = Number(db.prepare('PRAGMA user_version').get()?.user_version);
-  if (schema > 3) throw new SemanticError('本机业务语义数据库版本较新。');
+  if (schema > 6) throw new SemanticError('本机业务语义数据库版本较新。');
   function transaction<T>(write: () => T) {
     db.exec('BEGIN IMMEDIATE');
     try { const value = write(); db.exec('COMMIT'); return value; }
@@ -91,12 +92,21 @@ export function createSemantics(path: string) {
 
   const tableFor = (kind: EntryInput['kind']) => kind === 'knowledge' || kind === 'metric_definition'
     ? 'industry_entries' : profileKinds.includes(kind) ? 'store_profile_items' : 'agent_memories';
-  const getStore = (id: string) => decode<SemanticStore>(db.prepare('SELECT value FROM stores WHERE id = ?').get(id));
+  const readStore = (id: string) => decode<SemanticStore>(db.prepare('SELECT value FROM stores WHERE id = ?').get(id));
+  const getStore = (id: string) => {
+    const store = readStore(id);
+    return store?.deletedAt ? undefined : store;
+  };
   const getBinding = (id: string) => decode<DatasetBinding>(db.prepare('SELECT value FROM dataset_store_bindings WHERE id = ?').get(id));
+  function assertDatasetStoreActive(datasetId: string) {
+    const binding = getBinding(datasetId);
+    if (binding && !getStore(binding.storeId)) throw new SemanticError('当前订单所属门店已删除。恢复门店后可继续分析。', 409);
+  }
   const getSnapshot = (id: string) => decode<SemanticSnapshot>(db.prepare('SELECT value FROM task_semantic_contexts WHERE id = ?').get(id));
   const getRevision = (id: string, version: number) => decode<SemanticEntry>(db.prepare('SELECT value FROM semantic_revisions WHERE id = ? AND version = ?').get(id, version));
   const revision = (item: SemanticStore | SemanticEntry) => db.prepare('INSERT INTO semantic_revisions VALUES (?, ?, ?)').run(item.id, item.version, JSON.stringify(item));
   function entries(storeId: string) {
+    if (!getStore(storeId)) return [];
     return ['industry_entries', 'store_profile_items', 'agent_memories'].flatMap((table) => db.prepare(`SELECT value FROM ${table} WHERE store_id = ?`).all(storeId).map((row) => decode<SemanticEntry>(row)!));
   }
   function writeEntry(item: SemanticEntry) {
@@ -104,24 +114,45 @@ export function createSemantics(path: string) {
     revision(item);
     return item;
   }
-  function saveStore(input: { id?: string; version?: number; scope: DataScope; name: string; timeZone: string }) {
+  function storeDetails(input: { scope: DataScope; name: string; timeZone: string }) {
+    if (!['demo', 'business'].includes(input.scope)) throw new SemanticError('数据范围无效。');
+    const name = checkText(input.name, '门店名称', 120);
+    const timeZone = checkText(input.timeZone, '时区', 80);
+    try { new Intl.DateTimeFormat('zh-CN', { timeZone }); } catch { throw new SemanticError('请输入有效的时区，例如 Asia/Shanghai。'); }
+    return { name, timeZone, scope: input.scope };
+  }
+  function writeStore(input: { id?: string; version?: number; scope: DataScope; name: string; timeZone: string }, assistantSources?: AssistantSource[]) {
+    const details = storeDetails(input);
+    const current = input.id ? getStore(input.id) : undefined;
+    if (input.id && (!current || current.scope !== input.scope)) throw new SemanticError('找不到该门店。', 404);
+    if (current && current.version !== input.version) throw new SemanticError('门店档案已有新版，请核对后重试。', 409, current);
+    const sources = assistantSources ?? current?.assistantSources;
+    const item = { ...details, id: current?.id ?? randomUUID(), version: (current?.version ?? 0) + 1, updatedAt: new Date().toISOString(),
+      ...(sources ? { assistantSources: sources } : {}) };
+    db.prepare('INSERT INTO stores VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value').run(item.id, item.scope, JSON.stringify(item));
+    revision(item);
+    return item;
+  }
+  const saveStore = (input: Parameters<typeof writeStore>[0]) => transaction(() => writeStore(input));
+  function changeStoreStatus(input: { id: string; version: number; scope: DataScope; operation: 'delete' | 'restore' }) {
     return transaction(() => {
-      if (!['demo', 'business'].includes(input.scope)) throw new SemanticError('数据范围无效。');
-      const current = input.id ? getStore(input.id) : undefined;
-      if (input.id && (!current || current.scope !== input.scope)) throw new SemanticError('找不到该门店。', 404);
-      if (current && current.version !== input.version) throw new SemanticError('门店档案已有新版，请核对后重试。', 409, current);
-      const name = checkText(input.name, '门店名称', 120);
-      const timeZone = checkText(input.timeZone, '时区', 80);
-      try { new Intl.DateTimeFormat('zh-CN', { timeZone }); } catch { throw new SemanticError('请输入有效的时区，例如 Asia/Shanghai。'); }
-      const item = { id: current?.id ?? randomUUID(), name, timeZone, scope: input.scope, version: (current?.version ?? 0) + 1, updatedAt: new Date().toISOString() };
-      db.prepare('INSERT INTO stores VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value').run(item.id, item.scope, JSON.stringify(item));
-      revision(item);
-      return item;
+      if (input.operation !== 'delete' && input.operation !== 'restore') throw new SemanticError('门店操作无效。');
+      const store = readStore(checkText(input.id, '门店', 200));
+      if (!store || store.scope !== input.scope) throw new SemanticError('找不到该门店。', 404);
+      const deleted = input.operation === 'delete';
+      if (store.version !== input.version) throw new SemanticError('门店已有变更，请刷新列表后重试。', 409, store);
+      if (Boolean(store.deletedAt) === deleted) return store;
+      const updatedAt = new Date().toISOString();
+      const updated = { ...store, version: store.version + 1, updatedAt, deletedAt: deleted ? updatedAt : undefined };
+      db.prepare('UPDATE stores SET value = ? WHERE id = ?').run(JSON.stringify(updated), store.id);
+      revision(updated);
+      return updated;
     });
   }
   function bind(input: { datasetId: string; storeId: string; label: string; normalizationVersion?: string; scope: DataScope }) {
     const store = getStore(checkText(input.storeId, '门店', 200));
     const datasetId = checkText(input.datasetId, '数据版本', 600);
+    if (isEmptyStoreDataset(datasetId)) throw new SemanticError('请选择本店导入的订单文件。');
     if (!store || store.scope !== input.scope || (input.scope === 'business' && datasetId.startsWith('demo-'))) throw new SemanticError('数据来源和门店范围不匹配。');
     const existing = getBinding(datasetId);
     if (existing) {
@@ -132,59 +163,359 @@ export function createSemantics(path: string) {
     db.prepare('INSERT INTO dataset_store_bindings VALUES (?, ?, ?)').run(datasetId, store.id, JSON.stringify(binding));
     return binding;
   }
+  if (schema < 4) transaction(() => {
+    db.exec(`
+      DELETE FROM industry_entries WHERE store_id IS NULL;
+      DELETE FROM store_profile_items
+        WHERE json_extract(value, '$.origin') = 'demo'
+           OR (json_extract(value, '$.status') = 'pending' AND json_extract(value, '$.origin') = 'task');
+      PRAGMA user_version = 4;
+    `);
+    const seeded = getStore(demoDataset('orders').store.id);
+    if (seeded?.version === 1 && seeded.timeZone === 'Asia/Shanghai') {
+      const updated = { ...seeded, timeZone: '', version: 2, updatedAt: new Date().toISOString() };
+      db.prepare('UPDATE stores SET value = ? WHERE id = ?').run(JSON.stringify(updated), updated.id);
+      revision(updated);
+    }
+  });
+
+  if (schema < 5) transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS analysis_task_stores (task_id TEXT PRIMARY KEY, store_id TEXT NOT NULL REFERENCES stores(id));
+    CREATE INDEX IF NOT EXISTS semantic_contexts_by_task ON task_semantic_contexts(task_id);
+    PRAGMA user_version = 5;
+  `));
+
+  if (schema < 6) transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS assistant_drafts (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL, value TEXT NOT NULL, UNIQUE(client_id, session_id));
+    CREATE TABLE IF NOT EXISTS assistant_receipts (draft_id TEXT NOT NULL REFERENCES assistant_drafts(id), request_id TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(draft_id, request_id));
+    PRAGMA user_version = 6;
+  `));
+
   const demo = demoDataset('orders');
   transaction(() => {
-    if (!getStore(demo.store.id)) {
-      const store: SemanticStore = { ...demo.store, timeZone: 'Asia/Shanghai', scope: 'demo', version: 1, updatedAt: new Date().toISOString() };
+    if (!readStore(demo.store.id)) {
+      const store: SemanticStore = { ...demo.store, timeZone: '', scope: 'demo', version: 1, updatedAt: new Date().toISOString() };
       db.prepare('INSERT INTO stores VALUES (?, ?, ?)').run(store.id, store.scope, JSON.stringify(store));
       revision(store);
-      const defaults: EntryInput[] = [
-        { kind: 'schedule', title: '日常营业', description: '每日 08:00–20:00。', startTime: '08:00', endTime: '20:00', status: 'enabled' },
-        { kind: 'slot', title: '下午茶时段', alias: '下午', target: 'afternoon', description: '本店下午茶订单统计时段。', startTime: '14:00', endTime: '17:00', status: 'enabled' },
-        { kind: 'channel', title: '平台外送', alias: '平台外送', target: '外卖', description: '收银表中的平台外送归入外卖渠道。', status: 'enabled' },
-        { kind: 'constraint', title: '每日补货一次', description: '店内每天只能安排一次补货。', status: 'enabled' },
-      ];
-      for (const [index, item] of defaults.entries()) writeEntry({ ...item, id: `demo-profile-${index}`, storeId: store.id, version: 1, updatedAt: store.updatedAt, origin: 'demo' });
     }
-    for (const scene of sceneKeys) bind({ datasetId: `demo-${scene}`, storeId: demo.store.id, label: '咖啡店演示数据', normalizationVersion, scope: 'demo' });
-    for (const item of industryEntries) db.prepare('INSERT INTO industry_entries VALUES (?, NULL, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value').run(item.id, JSON.stringify(item));
+    if (getStore(demo.store.id)) {
+      for (const scene of sceneKeys) bind({ datasetId: `demo-${scene}`, storeId: demo.store.id, label: '咖啡店演示数据', normalizationVersion, scope: 'demo' });
+    }
   });
+
+  function analysisStores(): AnalysisStores {
+    const stores = db.prepare('SELECT value FROM stores ORDER BY id').all().map((row) => decode<SemanticStore>(row)!).filter((store) => !store.deletedAt);
+    const active = new Set(stores.map(({ id }) => id));
+    const bindings = db.prepare('SELECT id, store_id FROM dataset_store_bindings').all()
+      .flatMap(({ id, store_id }) => typeof id === 'string' && typeof store_id === 'string' && active.has(store_id) ? [[id, store_id]] : []);
+    return { stores, bindings: Object.fromEntries(bindings) };
+  }
+
+  function requireActiveStore(id: string) {
+    const store = getStore(id);
+    if (!store) throw new SemanticError('当前门店不可用，请重新选择门店。', 409);
+    return store;
+  }
+
+  function analysisStore(dataset: Dataset, requested?: string) {
+    assertDatasetStoreActive(dataset.id);
+    const owner = getBinding(dataset.id)?.storeId;
+    if (!requested) return owner ? getStore(owner) : undefined;
+    const store = requireActiveStore(requested);
+    if (store.scope !== (dataset.source.kind === 'demo' ? 'demo' : 'business')) throw new SemanticError('当前门店不可用，请重新选择门店。', 409);
+    const empty = dataset.id === emptyStoreDatasetId(store.id) && dataset.orders.length === 0 && dataset.completeDates.length === 0;
+    if (owner !== store.id && (owner || !empty)) throw new SemanticError('当前订单不属于所选门店。', 409);
+    return store;
+  }
+
+  function lockAnalysisTask(taskId: string, dataset: Dataset, context: Context) {
+    if (!dataset || !context || context.datasetId !== dataset.id || !Array.isArray(dataset.orders) || !Array.isArray(dataset.completeDates)) {
+      throw new SemanticError('查询范围无效。');
+    }
+    const store = analysisStore(dataset, context.analysisStoreId);
+    const lock = db.prepare('SELECT store_id FROM analysis_task_stores WHERE task_id = ?').get(taskId);
+    if (!store && !lock) return;
+    if (!store) throw new SemanticError('该任务需要使用所属门店的订单。', 409);
+    transaction(() => {
+      if (lock && lock.store_id !== store.id) throw new SemanticError('该任务属于其他门店，请新建分析。', 409);
+      const previousStore = db.prepare('SELECT 1 FROM task_semantic_contexts WHERE task_id = ? AND store_id <> ? LIMIT 1').get(taskId, store.id);
+      if (previousStore) throw new SemanticError('该任务属于其他门店，请新建分析。', 409);
+      if (!lock) db.prepare('INSERT INTO analysis_task_stores VALUES (?, ?)').run(taskId, store.id);
+    });
+    return store;
+  }
 
   function workspace(scope: DataScope, datasetId?: string, storeId?: string): SemanticWorkspace {
     if (!['demo', 'business'].includes(scope)) throw new SemanticError('数据范围无效。');
     const binding = datasetId ? getBinding(datasetId) : undefined;
-    const stores = db.prepare('SELECT value FROM stores WHERE scope = ? ORDER BY id').all(scope).map((row) => decode<SemanticStore>(row)!);
-    const store = stores.find((item) => item.id === (storeId || binding?.storeId));
-    return { stores, store, binding: stores.some((item) => item.id === binding?.storeId) ? binding : undefined, entries: store ? [...entries(store.id), ...evolution.visibleDrafts(store.id)] : [] };
+    const all = db.prepare('SELECT value FROM stores WHERE scope = ? ORDER BY id').all(scope).map((row) => decode<SemanticStore>(row)!);
+    const stores = all.filter((item) => !item.deletedAt);
+    const deletedStores = all.filter((item) => item.deletedAt);
+    const selected = storeId || binding?.storeId;
+    const store = selected ? stores.find((item) => item.id === selected)
+      : stores.find((item) => emptyStoreDatasetId(item.id) === datasetId);
+    return { stores, deletedStores, store, binding: stores.some((item) => item.id === binding?.storeId) ? binding : undefined,
+      deletedBinding: deletedStores.some((item) => item.id === binding?.storeId) || undefined,
+      entries: store ? [...entries(store.id), ...evolution.visibleDrafts(store.id)] : [] };
   }
-  function saveEntry(storeId: string, input: EntryInput, id?: string, originalVersion?: number, restoreVersion?: number, source?: EntrySource) {
+  function saveEntryInTransaction(storeId: string, input: EntryInput, id?: string, originalVersion?: number, restoreVersion?: number, source?: EntrySource, assistantSources?: AssistantSource[]) {
+    if (!getStore(storeId)) throw new SemanticError('请先选择门店。');
+    const items = entries(storeId);
+    const current = id ? items.find((item) => item.id === id) : undefined;
+    if (id && !current) throw new SemanticError('找不到该条目。', 404);
+    if (current && current.version !== originalVersion) throw new SemanticError('条目已有新版，请核对后重试。', 409, current);
+    if (current?.deletedAt || current?.rejectedAt) throw new SemanticError('请先从经验库恢复或重新审核该经验。', 409);
+    const restore = current && restoreVersion ? getRevision(current.id, restoreVersion) : undefined;
+    if (restoreVersion && !restore) throw new SemanticError('找不到所选历史版本。', 404);
+    if (restore?.deletedAt || restore?.rejectedAt) throw new SemanticError('该历史版本记录的是删除或驳回操作。', 409);
+    const update = cleanEntry(restore ?? input);
+    if (current && current.kind !== update.kind) throw new SemanticError('条目类型不能修改。');
+    if (update.kind === 'metric_definition') {
+      const name = normalizeTerm(update.title);
+      if (items.some((item) => item.kind === update.kind && item.id !== id && normalizeTerm(item.title) === name)) {
+        throw new SemanticError('本店已有同名指标口径，请编辑已有条目。', 409);
+      }
+    }
+    const provenance = source ?? current?.source;
+    if (experienceKinds.includes(update.kind) && update.status === 'enabled' && (!provenance?.evidence.length || !update.verified)) throw new SemanticError('启用经验前，请核实内容并关联来源任务证据。');
+    const saved = writeEntry({ ...update, id: current?.id ?? randomUUID(), storeId, version: (current?.version ?? 0) + 1,
+      updatedAt: new Date().toISOString(), source: restore?.source ?? provenance,
+      assistantSources: assistantSources ?? (restore ?? current)?.assistantSources,
+      origin: assistantSources ? 'assistant' : (restore ?? current)?.origin === 'assistant' ? 'assistant' : provenance ? 'task' : 'owner' });
+    if (current) evolution.preserveSupport(current, saved, restore);
+    return saved;
+  }
+  const saveEntry = (...args: Parameters<typeof saveEntryInTransaction>) => transaction(() => saveEntryInTransaction(...args));
+
+  function assistantTarget(target: AssistantTarget) {
+    if (!target || !['demo', 'business'].includes(target.scope)) throw new SemanticError('请先锁定门店和数据范围。');
+    if (!('storeId' in target)) return { target: storeDetails(target), store: undefined };
+    const store = requireActiveStore(checkText(target.storeId, '门店', 200));
+    if (store.scope !== target.scope) throw new SemanticError('门店与数据范围不匹配。');
+    return { target: { storeId: store.id, scope: store.scope }, store };
+  }
+
+  function filledEntry(input: FillInput): EntryInput {
+    if (!fillKinds.some((kind) => kind === input.kind)) throw new SemanticError('请在对应的分析任务中整理经验。');
+    const cleaned = cleanEntry({ ...input, description: input.description ?? '', status: input.status === 'pending' && memoryKinds.includes(input.kind) ? 'pending' : 'enabled' });
+    if (cleaned.kind === 'knowledge' && cleaned.target && !metricKeys.includes(cleaned.target as Context['metric'])) throw new SemanticError('请选择对应的内置指标。');
+    return cleaned;
+  }
+
+  function sameFillEntry(input: FillInput, item: FillInput) {
+    if (input.kind !== item.kind) return false;
+    const overlaps = (input.start ?? '0001-01-01') <= (item.end ?? '9999-12-31') && (item.start ?? '0001-01-01') <= (input.end ?? '9999-12-31');
+    const same = (a?: string, b?: string) => Boolean(a && b && normalizeTerm(a) === normalizeTerm(b));
+    if (input.kind === 'channel' || input.kind === 'product') return overlaps && same(input.alias, item.alias);
+    if (input.kind === 'slot') return overlaps && (same(input.target, item.target) || same(input.title, item.title));
+    if (input.kind === 'event') return overlaps && same(input.target, item.target) && same(input.channel, item.channel)
+      && input.start === item.start && input.end === item.end
+      && (input.startTime ?? '') < (item.endTime ?? '') && (input.endTime ?? '') > (item.startTime ?? '');
+    return same(input.title, item.title);
+  }
+
+  function previewFill(item: FillCandidate, all: SemanticEntry[], matchId = item.current?.id): FillCandidate {
+    const matches = all.filter((entry) => !entry.deletedAt && !entry.rejectedAt && sameFillEntry(item.input, entry));
+    const current = matchId ? all.find((entry) => entry.id === matchId && entry.kind === item.input.kind) : matches.length === 1 ? matches[0] : undefined;
+    let issue: string | undefined;
+    let unchanged = false;
+    try {
+      const input = filledEntry(item.input);
+      if (matchId && !current) issue = '原条目已不可用，请重新核对。';
+      else if (matches.length > 1 && !current) issue = '有多个可能的条目，请选择要更新的版本。';
+      else if (matches.some((entry) => entry.id !== current?.id && (
+        entry.kind === 'metric_definition'
+        || (['channel', 'product', 'slot'].includes(entry.kind) && (entry.target !== input.target || (entry.kind === 'slot' && (entry.startTime !== input.startTime || entry.endTime !== input.endTime))))
+      ))) issue = '与其他现有配置冲突，请调整内容或生效日期。';
+      else if (current) unchanged = JSON.stringify(input) === JSON.stringify(cleanEntry(current));
+    } catch (error) { issue = error instanceof Error ? error.message : '请核对条目。'; }
+    return { ...item, current, matches, issue, unchanged };
+  }
+
+  function assistantState(client: string, sessionId: string): FillState {
+    const draft = getFill(client, sessionId);
+    if (!draft) return { draft: null, receipt: null };
+    const receipt = decode<FillReceipt>(db.prepare('SELECT value FROM assistant_receipts WHERE draft_id = ? ORDER BY rowid DESC LIMIT 1').get(draft.id));
+    return { draft: draft.items.length || draft.storeFill ? draft : null, receipt: receipt ?? null };
+  }
+
+  function deleteAssistantSession(client: string, sessionId: string) {
     return transaction(() => {
-      if (!getStore(storeId)) throw new SemanticError('请先选择门店。');
-      const items = entries(storeId);
-      const current = id ? items.find((item) => item.id === id) : undefined;
-      if (id && !current) throw new SemanticError('找不到该条目。', 404);
-      if (current && current.version !== originalVersion) throw new SemanticError('条目已有新版，请核对后重试。', 409, current);
-      if (current?.deletedAt || current?.rejectedAt) throw new SemanticError('请先从经验库恢复或重新审核该经验。', 409);
-      const restore = current && restoreVersion ? getRevision(current.id, restoreVersion) : undefined;
-      if (restoreVersion && !restore) throw new SemanticError('找不到所选历史版本。', 404);
-      if (restore?.deletedAt || restore?.rejectedAt) throw new SemanticError('该历史版本记录的是删除或驳回操作。', 409);
-      const update = cleanEntry(restore ?? input);
-      if (current && current.kind !== update.kind) throw new SemanticError('条目类型不能修改。');
-      if (update.kind === 'metric_definition') {
-        const name = normalizeTerm(update.title);
-        if (industryEntries.some((item) => 'metric' in item && normalizeTerm(item.title) === name)) {
-          throw new SemanticError('该名称已用于内置指标，请改用其他名称。');
+      const draft = getFill(client, sessionId);
+      if (!draft) return;
+      db.prepare('DELETE FROM assistant_receipts WHERE draft_id = ?').run(draft.id);
+      db.prepare('DELETE FROM assistant_drafts WHERE id = ?').run(draft.id);
+    });
+  }
+  const getFill = (client: string, sessionId: string) => decode<FillDraft>(db.prepare('SELECT value FROM assistant_drafts WHERE client_id = ? AND session_id = ?')
+    .get(client, checkText(sessionId, '会话', 100)));
+
+  function requireFill(client: string, input: FillIdentity) {
+    const draft = decode<FillDraft>(db.prepare('SELECT value FROM assistant_drafts WHERE id = ? AND client_id = ? AND session_id = ?')
+      .get(checkText(input.id, '草稿', 100), client, checkText(input.sessionId, '会话', 100)));
+    if (!draft) throw new SemanticError('找不到当前会话的填写草稿。', 404);
+    return draft;
+  }
+
+  function expectFillVersion(draft: FillDraft, version: number) {
+    if (draft.version !== version) throw new SemanticError('草稿已有新版，请重新核对。', 409);
+  }
+
+  function writeFill(draft: FillDraft, client: string) {
+    db.prepare('INSERT INTO assistant_drafts VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value')
+      .run(draft.id, client, draft.sessionId, JSON.stringify(draft));
+    return draft;
+  }
+
+  function lockFill(client: string, sessionId: string, targetInput: AssistantTarget) {
+    return transaction(() => {
+      const resolved = assistantTarget(targetInput);
+      const existing = getFill(client, sessionId);
+      if (existing && JSON.stringify(existing.target) !== JSON.stringify(resolved.target)) {
+        throw new SemanticError('此会话已锁定门店。请开启新的填写会话。', 409);
+      }
+      if (!existing) writeFill({ ...resolved, id: randomUUID(), sessionId, items: [], version: 0 }, client);
+      else if (!existing.items.length && !existing.storeFill && existing.store?.version !== resolved.store?.version) {
+        writeFill({ ...existing, ...resolved, version: existing.version + 1 }, client);
+      }
+      return resolved;
+    });
+  }
+
+  function readAssistantTarget(client: string, sessionId: string, target: AssistantTarget) {
+    const resolved = assistantTarget(target);
+    const existing = getFill(client, sessionId);
+    if (existing && JSON.stringify(existing.target) !== JSON.stringify(resolved.target)) {
+      throw new SemanticError('此会话已锁定门店。请切换到对应门店的会话。', 409);
+    }
+    return resolved;
+  }
+
+  function previewStoreFill(item: StoreFill, store: SemanticStore) {
+    try {
+      const values = storeDetails({ scope: store.scope, name: item.name ?? store.name, timeZone: item.timeZone ?? store.timeZone });
+      return { ...item, issue: undefined, unchanged: values.name === store.name && values.timeZone === store.timeZone };
+    } catch (error) { return { ...item, unchanged: false, issue: error instanceof Error ? error.message : '门店信息需要核对。' }; }
+  }
+
+  function proposeFill(client: string, sessionId: string, targetInput: AssistantTarget, proposals: FillProposal[], draftId?: string, storeProposal?: StoreFillProposal) {
+    return transaction(() => {
+      const { target, store } = assistantTarget(targetInput);
+      const previous = draftId ? requireFill(client, { id: draftId, sessionId }) : getFill(client, sessionId);
+      if (previous && JSON.stringify(previous.target) !== JSON.stringify(target)) throw new SemanticError('草稿已锁定门店。请开启新的填写会话。', 409);
+      if (previous && (previous.store?.version !== store?.version || previous.storeIssue)) throw new SemanticError('门店已有变更，请先重新核对草稿。', 409);
+      if (!Array.isArray(proposals) || (!proposals.length && !storeProposal) || proposals.length > 12) throw new SemanticError('一次可整理 1 至 12 个条目。');
+      if (storeProposal && (!store || !storeProposal.sources.length)) throw new SemanticError('请先选择已有门店并引用修改依据。新门店名称和时区由店主在锁定目标时设置。');
+      const storeFill = storeProposal && store ? previewStoreFill({ ...storeProposal, id: previous?.storeFill?.id ?? randomUUID(),
+        name: storeProposal.name ?? previous?.storeFill?.name, timeZone: storeProposal.timeZone ?? previous?.storeFill?.timeZone,
+        sources: [...(previous?.storeFill?.sources ?? []), ...storeProposal.sources].slice(-8) }, store) : previous?.storeFill;
+      const all = store ? entries(store.id) : [];
+      const items = [...(previous?.items ?? [])];
+      for (const proposal of proposals) {
+        if (!proposal.input || !fillKinds.some((kind) => kind === proposal.input.kind)) throw new SemanticError('草稿条目类型无效。');
+        checkText(proposal.input.title, '条目名称', 120);
+        if (!proposal.sources.length) throw new SemanticError('条目需要引用店主的描述或本次上传的资料。');
+        const index = items.findIndex(({ input }) => sameFillEntry(proposal.input, input)
+          || (input.kind === proposal.input.kind && normalizeTerm(input.title) === normalizeTerm(proposal.input.title)));
+        const old = items[index];
+        if (old?.current && !all.some((entry) => entry.id === old.current!.id && entry.version === old.current!.version)) {
+          throw new SemanticError(`「${old.input.title}」已有新版，请先重新核对草稿。`, 409);
         }
-        if (items.some((item) => item.kind === update.kind && item.id !== id && normalizeTerm(item.title) === name)) {
-          throw new SemanticError('本店已有同名指标口径，请编辑已有条目。', 409);
+        const sources = [...(old?.sources ?? []), ...proposal.sources].filter((source, i, list) =>
+          list.findIndex((other) => JSON.stringify(source) === JSON.stringify(other)) === i).slice(-8);
+        const candidate = previewFill({ id: old?.id ?? randomUUID(), input: proposal.input, sources, questions: proposal.questions }, all, old?.current?.id);
+        if (index >= 0) items[index] = candidate;
+        else items.push(candidate);
+      }
+      if (items.length > 24) throw new SemanticError('草稿最多保留 24 项，请先核对此前整理的条目。');
+      return writeFill({ id: previous?.id ?? randomUUID(), sessionId, target, store, storeFill, version: (previous?.version ?? 0) + 1, items }, client);
+    });
+  }
+
+  function editStoreFill(client: string, input: StoreFillEdit) {
+    return transaction(() => {
+      const draft = requireFill(client, input);
+      expectFillVersion(draft, input.version);
+      const { store } = assistantTarget(draft.target);
+      if (!store || !draft.storeFill || store.version !== draft.store?.version) throw new SemanticError('门店已有变更，请先重新核对草稿。', 409);
+      const values = storeDetails({ scope: store.scope, name: input.name, timeZone: input.timeZone });
+      const storeFill = previewStoreFill({ ...draft.storeFill, name: values.name, timeZone: values.timeZone, questions: undefined }, store);
+      return writeFill({ ...draft, version: draft.version + 1, storeFill }, client);
+    });
+  }
+
+  function editFill(client: string, input: FillEdit) {
+    return transaction(() => {
+      const draft = requireFill(client, input);
+      expectFillVersion(draft, input.version);
+      const { store } = assistantTarget(draft.target);
+      if (draft.store?.version !== store?.version) throw new SemanticError('门店已有变更，请先重新核对草稿。', 409);
+      const all = store ? entries(store.id) : [];
+      const item = draft.items.find(({ id }) => id === input.itemId);
+      if (!item || input.input?.kind !== item.input.kind) throw new SemanticError('草稿条目或类型无效。');
+      const chosen = input.matchId ? item.matches?.find(({ id }) => id === input.matchId) : undefined;
+      if (input.matchId && !chosen && input.matchId !== item.current?.id) throw new SemanticError('请选择预览列出的条目。');
+      const baseline = chosen ?? item.current;
+      if (baseline && !all.some((entry) => entry.id === baseline.id && entry.version === baseline.version)) {
+        throw new SemanticError('条目已有新版，请先重新核对草稿。', 409);
+      }
+      const clean = filledEntry(input.input);
+      const updated = previewFill({ ...item, input: clean, questions: undefined }, all, input.matchId ?? item.current?.id);
+      return writeFill({ ...draft, version: draft.version + 1, items: draft.items.map((item) => item.id === updated.id ? updated : item) }, client);
+    });
+  }
+
+  function refreshFill(client: string, input: FillIdentity & { version: number }) {
+    return transaction(() => {
+      const draft = requireFill(client, input);
+      expectFillVersion(draft, input.version);
+      const store = 'storeId' in draft.target ? getStore(draft.target.storeId) : undefined;
+      if ('storeId' in draft.target && (!store || store.scope !== draft.target.scope)) {
+        return writeFill({ ...draft, storeIssue: '原门店当前不可用。恢复门店或开启新的填写会话。', version: draft.version + 1 }, client);
+      }
+      const all = store ? entries(store.id) : [];
+      const storeFill = store && draft.storeFill ? previewStoreFill(draft.storeFill, store) : undefined;
+      return writeFill({ ...draft, store, storeFill, storeIssue: undefined, version: draft.version + 1, items: draft.items.map((item) => previewFill(item, all)) }, client);
+    });
+  }
+
+  function confirmFill(client: string, input: FillConfirm): FillReceipt {
+    return transaction(() => {
+      const draft = requireFill(client, input);
+      const requestId = checkText(input.requestId, '确认请求', 100);
+      const prior = decode<FillReceipt>(db.prepare('SELECT value FROM assistant_receipts WHERE draft_id = ? AND request_id = ?').get(draft.id, requestId));
+      if (prior) return prior;
+      expectFillVersion(draft, input.version);
+      const { store: existing } = assistantTarget(draft.target);
+      if (draft.store?.version !== existing?.version || draft.storeIssue) throw new SemanticError('门店已有变更，请重新核对门店和草稿。', 409);
+      if (!Array.isArray(input.selected) || !input.selected.length || new Set(input.selected).size !== input.selected.length) throw new SemanticError('请勾选要填写的条目。');
+      const selected = draft.items.filter((item) => input.selected.includes(item.id));
+      const storeFill = draft.storeFill && input.selected.includes(draft.storeFill.id) ? draft.storeFill : undefined;
+      if (selected.length + Number(Boolean(storeFill)) !== input.selected.length) throw new SemanticError('选择的条目已发生变化，请重新核对。', 409);
+      if (storeFill && (!existing || storeFill.issue || storeFill.questions?.length || storeFill.unchanged)) throw new SemanticError('门店信息需要先核对。');
+      const all = existing ? entries(existing.id) : [];
+      for (const item of selected) {
+        if (item.issue || item.unchanged || item.questions?.length) throw new SemanticError(`「${item.input.title}」需要先核对。`);
+        const latest = previewFill(item, all);
+        const matchVersions = (value: FillCandidate) => JSON.stringify(value.matches?.map(({ id, version }) => [id, version]).sort());
+        if (latest.current?.id !== item.current?.id || latest.current?.version !== item.current?.version || latest.issue || matchVersions(latest) !== matchVersions(item)) {
+          throw new SemanticError(`「${item.input.title}」的当前配置已变化，请重新预览。`, 409);
+        }
+        if (selected.some((other) => other !== item && (item.current && other.current?.id === item.current.id || sameFillEntry(item.input, other.input)))) {
+          throw new SemanticError(`「${item.input.title}」与另一项勾选变更重复，请核对后仅选择一项。`);
         }
       }
-      const provenance = source ?? current?.source;
-      if (experienceKinds.includes(update.kind) && update.status === 'enabled' && (!provenance?.evidence.length || !update.verified)) throw new SemanticError('启用经验前，请核实内容并关联来源任务证据。');
-      const saved = writeEntry({ ...update, id: current?.id ?? randomUUID(), storeId, version: (current?.version ?? 0) + 1,
-        updatedAt: new Date().toISOString(), source: restore?.source ?? provenance, origin: provenance ? 'task' : 'owner' });
-      if (current) evolution.preserveSupport(current, saved, restore);
-      return saved;
+      const store = existing && storeFill ? writeStore({ ...existing, name: storeFill.name ?? existing.name, timeZone: storeFill.timeZone ?? existing.timeZone }, storeFill.sources)
+        : existing ?? writeStore(draft.target as Exclude<AssistantTarget, { storeId: string }>);
+      const items = selected.map(({ input, current, sources }) => {
+        const saved = saveEntryInTransaction(store.id, filledEntry(input), current?.id, current?.version, undefined, undefined, sources);
+        return { id: saved.id, kind: saved.kind, title: saved.title, operation: current ? 'updated' as const : 'created' as const };
+      });
+      const receipt = { draftId: draft.id, requestId, store, createdStore: !existing, ...(storeFill ? { updatedStore: true } : {}), items };
+      db.prepare('INSERT INTO assistant_receipts VALUES (?, ?, ?)').run(draft.id, requestId, JSON.stringify(receipt));
+      writeFill({ ...draft, target: { storeId: store.id, scope: store.scope }, store, storeFill: storeFill ? undefined : draft.storeFill, version: draft.version + 1,
+        items: draft.items.filter((item) => !input.selected.includes(item.id)) }, client);
+      return receipt;
     });
   }
   function history(storeId: string, id: string) {
@@ -192,6 +523,7 @@ export function createSemantics(path: string) {
     return db.prepare('SELECT value FROM semantic_revisions WHERE id = ? ORDER BY version DESC').all(id).map((row) => decode<SemanticEntry>(row)!);
   }
   function propose(input: EntryInput, source: DraftSource) {
+    if (!input || !memoryKinds.includes(input.kind)) throw new SemanticError('请由店主在业务背景页设置该条目。');
     const row = db.prepare('SELECT task_id, value FROM task_semantic_contexts WHERE id = ?').get(source.contextId);
     const context = decode<SemanticSnapshot>(row)?.context;
     if (!context || row?.task_id !== source.taskId || context.datasetId !== source.datasetId) throw new SemanticError('找不到草稿对应的任务和查询记录。');
@@ -210,17 +542,17 @@ export function createSemantics(path: string) {
   function resolve({ taskId, dataset, context, expression = '', explicit, reuse }: ResolveInput): SemanticSnapshot {
     checkText(taskId, '任务标识', 200);
     if (!dataset || !context || !Array.isArray(dataset.orders) || !Array.isArray(dataset.completeDates) || context.datasetId !== dataset.id || !metricKeys.includes(context.metric)) throw new SemanticError('查询范围无效。');
+    assertDatasetStoreActive(dataset.id);
     for (const range of [context.current, context.previous]) {
       if (!range || !isDate(range.start) || !isDate(range.end) || dateCount(range) < 1 || dateCount(range) > 366) throw new SemanticError('查询日期范围无效，最长 366 天。');
     }
     if (dateCount(context.current) !== dateCount(context.previous)) throw new SemanticError('两期应使用等长的查询周期。');
+    const store = analysisStore(dataset, context.analysisStoreId);
     const saved = reuse ? getSnapshot(reuse) : undefined;
-    if (saved?.context.datasetId === dataset.id && db.prepare('SELECT task_id FROM task_semantic_contexts WHERE id = ?').get(reuse!)?.task_id === taskId) return saved;
-    const scope = dataset.source.kind === 'demo' ? 'demo' : 'business';
-    const workspaceData = workspace(scope, dataset.id);
-    const store = workspaceData.store;
+    if (store && saved?.context.storeId === store.id && saved.context.datasetId === dataset.id
+      && db.prepare('SELECT task_id FROM task_semantic_contexts WHERE id = ?').get(reuse!)?.task_id === taskId) return saved;
     const [earlier, later] = [context.previous.start < context.current.start ? context.previous.start : context.current.start, context.previous.end > context.current.end ? context.previous.end : context.current.end];
-    const items = workspaceData.entries.filter((item) => item.status === 'enabled');
+    const items = store ? entries(store.id).filter((item) => item.status === 'enabled') : [];
     const rules = profileRules(items, context.current);
     const previousRules = profileRules(items, context.previous);
     const spanItems = items.filter((item) => (!item.start || item.start <= later) && (!item.end || item.end >= earlier));
@@ -234,11 +566,15 @@ export function createSemantics(path: string) {
     const channelAliases = spanItems.filter((item) => item.kind === 'channel' && has(item.alias));
     const availableChannels = datasetOptions(dataset, { ...context, rules }).channels;
     const termChannels = [...new Set([...channelAliases.map((item) => item.target!), ...availableChannels.filter((channel) => has(channel) && !channelAliases.some((item) => normalizeTerm(item.alias!).includes(normalizeTerm(channel))))])];
-    const defaults = /下午/.test(text) ? 'afternoon' : /上午/.test(text) ? 'morning' : /午间/.test(text) ? 'midday' : /晚间/.test(text) ? 'evening' : '';
+    const knownSlot = /下午/.test(text) ? 'afternoon' : /上午/.test(text) ? 'morning' : /午间/.test(text) ? 'midday' : /晚间/.test(text) ? 'evening' : '';
     const { filters } = context;
     if (selectedSlots.length > 1 && !timeTextHasExplicitRange(text)) issues.push({ field: 'time', message: '匹配到多个常用时段，请确认。', options: matchingSlots.map((item) => item.title) });
     if (termChannels.length > 1) issues.push({ field: 'channel', message: '匹配到多个渠道，请确认。', options: termChannels });
-    const slot = timeTextHasExplicitRange(text) ? filters.timeSlot : selectedSlots[0] ?? (defaults || filters.timeSlot);
+    const slot = timeTextHasExplicitRange(text) ? '' : selectedSlots[0] ?? (knownSlot && rules.slots[knownSlot] ? knownSlot : filters.timeSlot);
+    if (!timeTextHasExplicitRange(text) && !filters.timeRange
+      && ((knownSlot && !selectedSlots.length && !rules.slots[knownSlot]) || (slot && slot !== 'other' && !rules.slots[slot] && !previousRules.slots[slot]))) {
+      issues.push({ field: 'time', message: '本店尚未设置这个时段，请提供具体的开始和结束时间。', options: [] });
+    }
     const channel = termChannels[0] ?? (rules.channels.find((item) => item.raw === normalizeTerm(filters.channel))?.canonical || filters.channel);
     const time = text.match(explicitTime);
     const timeRange = time ? { start: minuteOf(time[1].padStart(5, '0')), end: minuteOf(time[2].padStart(5, '0')) } : filters.timeRange;
@@ -259,12 +595,12 @@ export function createSemantics(path: string) {
       }
     }
     if (slot && slot !== 'other' && !timeRange) {
-      const a = rules.slots[slot] ?? slotBounds[slot];
-      const b = previousRules.slots[slot] ?? slotBounds[slot];
-      if (a.start !== b.start || a.end !== b.end || slotItems.some((item) => !dayApplies(item, context.current.start) || !dayApplies(item, context.previous.end))) {
+      const a = rules.slots[slot];
+      const b = previousRules.slots[slot];
+      if (a?.start !== b?.start || a?.end !== b?.end || slotItems.some((item) => !dayApplies(item, context.current.start) || !dayApplies(item, context.previous.end))) {
         issues.push({ field: 'schedule', message: '两期常用时段安排有变化，请明确指定用于两期比较的同一个时段。', options: slotItems.map((item) => `${item.title} ${item.startTime}–${item.endTime}`) });
       }
-      if (slotItems.some((item) => slotItems.some((other) => other.id !== item.id && (other.startTime !== item.startTime || other.endTime !== item.endTime) && overlaps(a, b)))) {
+      if (slotItems.some((item) => slotItems.some((other) => other.id !== item.id && (other.startTime !== item.startTime || other.endTime !== item.endTime) && a && b && overlaps(a, b)))) {
         issues.push({ field: 'time', message: '该时段有多项配置，请明确起止时间。', options: slotItems.map((item) => `${item.startTime}–${item.endTime}`) });
       }
     }
@@ -303,7 +639,7 @@ export function createSemantics(path: string) {
     if (entry.startTime && !(context.filters.timeSlot || context.filters.timeRange)) return '当前查询未限定适用时段。';
     if (entry.startTime && entry.endTime) {
       const slot = context.filters.timeSlot;
-      const range = context.filters.timeRange ?? (slot && slot !== 'other' ? context.rules?.slots[slot] ?? slotBounds[slot] : undefined);
+      const range = context.filters.timeRange ?? (slot && slot !== 'other' ? context.rules?.slots[slot] ?? (context.rules?.ownerConfigured ? undefined : slotBounds[slot]) : undefined);
       if (!range || range.start < minuteOf(entry.startTime) || range.end > minuteOf(entry.endTime)) return '当前时段超出经验的适用范围。';
     }
     if (!memoryMatches(entry, context)) return '当前日期或渠道不在适用范围。';
@@ -352,6 +688,8 @@ export function createSemantics(path: string) {
   }
   const evolution = createEvolution(db, { transaction, getStore, getBinding, getSnapshot, entries, cleanEntry, writeEntry, actionCandidates });
   function analyzeRound(input: ResolveInput & { roundId: string; title: string; retryRoundId?: string }) {
+    checkText(input.taskId, '任务标识', 200);
+    lockAnalysisTask(input.taskId, input.dataset, input.context);
     const retry = input.retryRoundId ? evolution.retryReport(input.taskId, input.retryRoundId, input.dataset.id) : undefined;
     const snapshot = retry?.semantics ?? resolveDemo({ ...input, explicit: true });
     if (snapshot.issues.length) return { snapshot };
@@ -363,6 +701,8 @@ export function createSemantics(path: string) {
     evolution.registerRound(input.taskId, input.roundId, input.title, report);
     return { snapshot, report, newCalls };
   }
-  return { close: () => db.close(), evolution, analyzeRound, workspace, saveStore, bind, saveEntry, history, propose, resolve, resolveDemo, prioritize, matchAction, getSnapshot };
+  return { close: () => db.close(), evolution, analyzeRound, analysisStores, lockAnalysisTask, requireActiveStore, workspace, saveStore, changeStoreStatus, assertDatasetStoreActive, bind, saveEntry, history, propose, resolve, resolveDemo, prioritize, matchAction, getSnapshot,
+    assistant: { lock: lockFill, target: readAssistantTarget, state: assistantState, deleteSession: deleteAssistantSession,
+      propose: proposeFill, edit: editFill, editStore: editStoreFill, refresh: refreshFill, confirm: confirmFill } };
 }
 export type BusinessSemantics = ReturnType<typeof createSemantics>;

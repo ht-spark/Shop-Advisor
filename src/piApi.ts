@@ -7,6 +7,7 @@ import { attachmentTextLimit, dashboardAttachmentFormats, documentFormats, docum
 import type { DashboardCatalog, DashboardPlan } from './dashboardPlan';
 import { analysisMessageText } from './analysisCopy';
 import type { NativeEvent } from '../nativeWorkspace';
+import type { AssistantEvent, AssistantRequest } from './assistantProtocol';
 
 export type ModelConfig = GenerationOptions & { endpoint: string; model: string; vision: boolean; protocol: ModelProtocol };
 export type SavedModel = ModelConfig & { id: string; hasKey: boolean };
@@ -16,7 +17,7 @@ export type Clarification = { id: string; question: string; options: { label: st
 export type PiClarification = Clarification & { report?: Report; calls: Call[]; skill?: string };
 export type SkillInfo = { name: string; description: string };
 export type WorkbookAttachment = { name: string; workbookId: string };
-export type DashboardAttachment = { name: string; text: string; truncated?: boolean } | WorkbookAttachment;
+export type DashboardAttachment = { name: string; text: string; truncated?: boolean; unreadPages?: number[] } | WorkbookAttachment;
 export type PiAttachment = DashboardAttachment | { name: string; data: string; mimeType: string };
 export type PiStatus = { models: SavedModel[]; skills: SkillInfo[] };
 export type UpdatePi = (action: 'save-model' | 'delete-model' | 'skill' | 'delete-skill', body: object) => Promise<PiStatus>;
@@ -33,6 +34,7 @@ export type DashboardEvent = { type: 'progress'; stage: 'planning' | 'reading' |
 
 const clientKey = 'shop-advisor.pi-client';
 let clientId: string;
+let assistantClientId: string;
 export function getClientId() {
   if (!clientId) {
     clientId = sessionStorage.getItem(clientKey) || crypto.randomUUID();
@@ -41,11 +43,22 @@ export function getClientId() {
   return clientId;
 }
 
+export function getAssistantClientId() {
+  if (assistantClientId) return assistantClientId;
+  const key = 'shop-advisor.assistant-client';
+  try {
+    assistantClientId = localStorage.getItem(key) || crypto.randomUUID();
+    localStorage.setItem(key, assistantClientId);
+    return assistantClientId;
+  } catch { return assistantClientId ||= getClientId(); }
+}
+
 async function request(action: string, body: object, signal?: AbortSignal, contentType?: string) {
   const file = body instanceof File;
   const response = await fetch(`${import.meta.env.BASE_URL}api/pi/${action}`, {
     method: 'POST', signal,
-    headers: { 'Content-Type': contentType ?? (file && action === 'skill' ? skillArchiveType : 'application/json'), 'X-Shop-Client': getClientId() },
+    headers: { 'Content-Type': contentType ?? (file && action === 'skill' ? skillArchiveType : 'application/json'),
+      'X-Shop-Client': action === 'assistant' || action.includes('&assistantSession=') ? getAssistantClientId() : getClientId() },
     body: file ? body : JSON.stringify(body),
   });
   if (!response.headers.get('content-type')?.includes('application/')) throw new Error('暂时无法连接分析服务。请重新打开小店参谋后重试。');
@@ -68,7 +81,11 @@ export function streamDashboard(body: DashboardRequest, onEvent: (event: Dashboa
   return streamEvents('dashboard', body, onEvent, signal);
 }
 
-async function streamEvents<Event extends PiEvent | DashboardEvent>(action: string, body: object, onEvent: (event: Event) => void, signal: AbortSignal) {
+export function streamAssistant(body: AssistantRequest, onEvent: (event: AssistantEvent) => void, signal: AbortSignal) {
+  return streamEvents('assistant', body, onEvent, signal);
+}
+
+async function streamEvents<Event extends PiEvent | DashboardEvent | AssistantEvent>(action: string, body: object, onEvent: (event: Event) => void, signal: AbortSignal) {
   let finished = false;
   await streamJson<Event>(action, body, (event) => {
     if (event.type === 'error') throw new Error(analysisMessageText(event.message));
@@ -79,7 +96,7 @@ async function streamEvents<Event extends PiEvent | DashboardEvent>(action: stri
   if (!finished) throw new Error('与分析服务的连接已中断，请重试。');
 }
 
-export function streamNativeAgent(body: { cols: number; rows: number; modelId?: string; thinkingLevel?: ThinkingLevel },
+export function streamNativeAgent(body: { cols: number; rows: number; modelId?: string; thinkingLevel?: ThinkingLevel; storeId?: string },
   onEvent: (event: NativeEvent) => void, signal: AbortSignal) {
   return streamJson('native-start', body, onEvent, signal);
 }
@@ -88,8 +105,8 @@ export async function updateNativeAgent(action: 'input' | 'resize', body: object
   await request(`native-${action}`, body, signal);
 }
 
-export async function uploadNativeFile(id: string, file: File, signal: AbortSignal): Promise<{ path: string }> {
-  const search = new URLSearchParams({ id, name: file.name });
+export async function uploadNativeFile(id: string, file: File, signal: AbortSignal, storeId: string): Promise<{ path: string }> {
+  const search = new URLSearchParams({ id, name: file.name, storeId });
   return (await request(`native-upload?${search}`, file, signal, 'application/octet-stream')).json();
 }
 
@@ -125,13 +142,14 @@ export async function readDashboardAttachment(file: File): Promise<DashboardAtta
   return attachment;
 }
 
-export async function readPiAttachment(file: File): Promise<PiAttachment> {
+export async function readPiAttachment(file: File, storeId?: string, assistantSession?: string): Promise<PiAttachment> {
   const format = file.name.split('.').at(-1)?.toLowerCase();
   if (isDocumentFormat(format)) {
     if (!file.size) throw new Error(`${file.name} 是空文件。`);
     if (file.size > documentSizeLimit) throw new Error(`${file.name} 超过 10 MB。`);
     try {
-      const parsed = await request(`attachment?format=${format}`, file, undefined, 'application/octet-stream');
+      const query = new URLSearchParams({ format, ...(storeId ? { storeId } : {}), ...(assistantSession ? { assistantSession } : {}) });
+      const parsed = await request(`attachment?${query}`, file, undefined, 'application/octet-stream');
       return { name: file.name, ...await parsed.json() } as PiAttachment;
     } catch (error) {
       throw new Error(`${file.name}：${error instanceof Error ? error.message : '读取文件失败，请重试。'}`);

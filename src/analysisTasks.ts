@@ -17,6 +17,7 @@ export type Diagnosis = {
 export type AnalysisTask = {
   id: string;
   prompt: string;
+  storeId?: string;
   title?: string;
   messages: Message[];
   context: Context;
@@ -34,6 +35,15 @@ export type AnalysisTask = {
 
 export const taskStorageKey = 'shop-advisor-demo.tasks.v1';
 export const selectedTaskKey = 'shop-advisor-demo.selected-task';
+
+export function taskBelongsToStore(task: AnalysisTask, storeId: string, bindings: Record<string, string>) {
+  const belongs = (context: Context) =>
+    (context.analysisStoreId ?? bindings[context.datasetId] ?? context.storeId) === storeId
+    && (!bindings[context.datasetId] || bindings[context.datasetId] === storeId);
+  return (!task.storeId || task.storeId === storeId)
+    && belongs(task.context) && (!task.diagnosis || belongs(task.diagnosis.report.context))
+    && (task.rounds ?? []).every(({ context }) => belongs(context));
+}
 
 export function taskTitle(task: AnalysisTask) {
   return typeof task.title === 'string' && task.title.trim() ? task.title : task.prompt;

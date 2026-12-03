@@ -21,7 +21,7 @@ function dimensions(input: Partial<Size>): Size {
   return { cols: input.cols!, rows: input.rows! };
 }
 
-export function createNativeWorkspace(directory: string, modelExtension: string) {
+export function createNativeWorkspace(directory: string, modelExtension: string, storeScoped = false) {
   const workspace = join(directory, 'workspace');
   const agentDir = join(directory, 'agent');
   const toolsDir = join(directory, 'bin');
@@ -37,7 +37,7 @@ export function createNativeWorkspace(directory: string, modelExtension: string)
     const cli = fileURLToPath(new URL('./cli.js', import.meta.resolve('@earendil-works/pi-coding-agent/rpc-entry')));
     const env: NodeJS.ProcessEnv = { ...process.env, TERM: 'xterm-256color', TERM_PROGRAM: 'xterm.js', COLORTERM: 'truecolor',
       PI_IMAGE_PROTOCOL: 'iterm2', PI_HYPERLINKS: '1',
-      PI_CODING_AGENT_DIR: process.env.PI_CODING_AGENT_DIR || agentDir,
+      PI_CODING_AGENT_DIR: (!storeScoped && process.env.PI_CODING_AGENT_DIR) || agentDir,
     };
     for (const key of ['KITTY_WINDOW_ID', 'ITERM_SESSION_ID', 'WEZTERM_PANE', 'WT_SESSION', 'TMUX', 'STY']) delete env[key];
     if (process.versions.electron) env.ELECTRON_RUN_AS_NODE = '1';

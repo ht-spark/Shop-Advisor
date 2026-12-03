@@ -9,7 +9,7 @@ export function OptionPicker<Value extends string>({ label, value, options, onCh
   value: Value;
   options: readonly PickerOption<Value>[];
   onChange: (value: Value) => void;
-  variant?: 'field' | 'model' | 'thinking';
+  variant?: 'field' | 'model' | 'thinking' | 'store';
   summary?: string;
   icon?: ReactNode;
   footer?: { label: string; icon: ReactNode; onClick: (anchor: HTMLButtonElement) => void };
@@ -19,7 +19,7 @@ export function OptionPicker<Value extends string>({ label, value, options, onCh
 }) {
   const id = useId();
   const field = variant === 'field';
-  const { trigger, panel, positionPanel } = useAnchoredPopover(field ? 'start' : 'end', !field);
+  const { trigger, panel, positionPanel } = useAnchoredPopover(field || variant === 'store' ? 'start' : 'end', !field);
   const list = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
   const displayed = summary ?? options.find((option) => option.value === value)?.label ?? '';
@@ -59,7 +59,7 @@ export function OptionPicker<Value extends string>({ label, value, options, onCh
   return (
     <div className={field ? 'field option-picker' : 'option-picker option-picker-' + variant}>
       {field && <span id={id + '-label'} className={showLabel ? undefined : 'visually-hidden'}>{label}</span>}
-      <button ref={trigger} type="button" className={'button picker-trigger ' + (field ? 'picker-field' : variant === 'model' ? 'pi-model-label' : 'composer-thinking-label')}
+      <button ref={trigger} type="button" className={'button picker-trigger ' + (field ? 'picker-field' : variant === 'model' ? 'pi-model-label' : variant === 'store' ? 'composer-store-label' : 'composer-thinking-label')}
         popoverTarget={id} disabled={disabled} aria-haspopup="listbox" aria-expanded={open} aria-controls={id + '-options'}
         aria-invalid={error ? true : undefined} aria-describedby={error ? id + '-error' : undefined}
         aria-labelledby={field ? id + '-label ' + id + '-value' : undefined} aria-label={field ? undefined : label + '，当前' + displayed}
