@@ -1,0 +1,205 @@
+/* Hallmark · shape: two-screen welcome and setup · genre: modern-minimal · theme: custom · job: try · idea: "Shop owners enter through the question the app helps answer" · vibe: "oversized type and refracted daylight"
+ * paper: oklch(99% 0.003 198) · accent: oklch(47% 0.13 237) · display: PingFang SC · body: Geist Variable · hero: poster · nav: wordmark and skip · footer: none · imagery: none · signature: blue-green light on both edges of the 小店参谋 headline
+ * axes: light/grotesk-heavy/cool · posture: restrained · v2.0.0 */
+/* Hallmark · pre-emit critique: P4 H5 E4 S4 R5 V4 · weakest: S, the lead now names the order data and the decision it supports */
+/* Hallmark · waive 79 · poster posture, with the edge light reaching into the lower fold · the welcome and setup each occupy one viewport by design, as in the supplied reference */
+/* Hallmark · dismissed 77 · each onboarding step is intentionally one screen with its own task */
+/* Hallmark · hero-review: in-thread · enlarged the headline and softened the side light · finish-review: in-thread · both screens fit at the checked desktop and mobile sizes */
+
+:root {
+  --color-onboarding-paper: oklch(99% 0.003 198);
+  --color-onboarding-white: oklch(99.6% 0.002 205);
+  --color-onboarding-ink: oklch(15% 0.011 221);
+  --color-onboarding-muted: oklch(44% 0.018 225);
+  --color-onboarding-border: oklch(63% 0.022 222);
+  --color-onboarding-focus: oklch(47% 0.13 237);
+  --color-onboarding-hover: oklch(30% 0.026 225);
+  --color-onboarding-surface: oklch(96% 0.014 218);
+  --color-onboarding-error: oklch(45% 0.16 24);
+  --color-onboarding-mint: oklch(95% 0.046 183);
+  --color-onboarding-sky: oklch(83% 0.094 246);
+  --color-onboarding-refraction: oklch(99.6% 0.002 205 / 32%);
+  --color-onboarding-clear: transparent;
+  --font-onboarding-display: var(--font-system);
+  --font-onboarding-body: "Geist Variable", var(--font-system);
+  --font-onboarding-mark: var(--font-serif);
+  --onboarding-gutter: clamp(var(--space-md), 5.4vw, 5rem);
+  --onboarding-title: clamp(2.6rem, 1.2rem + 7.5vw, 6.8rem);
+  --onboarding-setup-title: clamp(2.6rem, 1.25rem + 3.5vw, 4.6rem);
+  --onboarding-duration: 140ms;
+}
+
+.onboarding {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 100svh;
+  background: var(--color-onboarding-paper);
+  color: var(--color-onboarding-ink);
+  font-family: var(--font-onboarding-body);
+  font-size: var(--text-md);
+}
+
+.onboarding::before,
+.onboarding::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset-block: 0 9%;
+  width: min(28%, 29rem);
+  background:
+    repeating-linear-gradient(90deg, var(--color-onboarding-clear) 0 12px, var(--color-onboarding-refraction) 15px, var(--color-onboarding-clear) 17px),
+    linear-gradient(180deg, var(--color-onboarding-mint), var(--color-onboarding-sky) 64%, var(--color-onboarding-clear));
+  mask-image: linear-gradient(90deg, var(--color-onboarding-ink), var(--color-onboarding-clear) 94%);
+  pointer-events: none;
+}
+
+.onboarding::before { inset-inline-start: 0; }
+.onboarding::after { inset-inline-end: 0; transform: scaleX(-1); }
+
+.onboarding-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  width: min(100%, 90rem);
+  margin-inline: auto;
+  padding: var(--space-20) var(--onboarding-gutter);
+}
+
+.onboarding-wordmark {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-xs);
+  font-family: var(--font-onboarding-mark);
+  font-size: var(--text-strong);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.onboarding-main {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  width: min(100%, 60rem);
+  margin-inline: auto;
+  padding: var(--space-xl) var(--onboarding-gutter) var(--space-2xl);
+}
+
+.onboarding-intro,
+.onboarding-setup {
+  display: grid;
+  justify-items: center;
+  min-width: 0;
+  max-width: 100%;
+  text-align: center;
+}
+
+.onboarding h1 {
+  min-width: 0;
+  overflow-wrap: break-word;
+  font-family: var(--font-onboarding-display);
+  font-size: var(--onboarding-title);
+  font-weight: 700;
+  line-height: 1.09;
+  letter-spacing: -0.045em;
+  text-wrap: balance;
+}
+
+.onboarding-intro h1 span { display: block; }
+.onboarding-setup h1 { font-size: var(--onboarding-setup-title); }
+
+.onboarding-lede {
+  max-width: 46ch;
+  margin-block-start: var(--space-lg);
+  color: var(--color-onboarding-muted);
+  font-size: clamp(var(--text-md), 1.4vw, 1.1875rem);
+  line-height: 1.65;
+}
+
+.onboarding-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-xs);
+  min-height: 44px;
+  padding: var(--space-xs) var(--space-md);
+  border: 1px solid var(--color-onboarding-clear);
+  border-radius: var(--radius-pill);
+  background: var(--color-onboarding-clear);
+  color: var(--color-onboarding-ink);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1.3;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color var(--onboarding-duration), transform var(--onboarding-duration);
+}
+
+.onboarding-button-primary {
+  min-height: 52px;
+  padding-inline: var(--space-xl);
+  background: var(--color-onboarding-ink);
+  color: var(--color-onboarding-white);
+}
+
+.onboarding-intro .onboarding-button-primary { margin-block-start: var(--space-32); }
+.onboarding-button-quiet { border-color: var(--color-onboarding-border); }
+.onboarding-button-back { justify-self: center; color: var(--color-onboarding-muted); }
+.onboarding-button:active:not(:disabled) { transform: translateY(1px); }
+.onboarding-button:disabled { opacity: 0.55; cursor: not-allowed; }
+.onboarding-button[aria-busy='true'] { cursor: progress; }
+.onboarding :focus-visible { outline: 2px solid var(--color-onboarding-focus); outline-offset: 3px; }
+
+.onboarding-form {
+  display: grid;
+  gap: var(--space-md);
+  width: min(100%, 25.5rem);
+  margin-block-start: var(--space-32);
+  text-align: start;
+}
+
+.onboarding-field { display: grid; gap: var(--space-2xs); min-width: 0; }
+.onboarding-field label { color: var(--color-onboarding-ink); font-weight: 500; }
+.onboarding-field label span { margin-inline-start: var(--space-2xs); color: var(--color-onboarding-muted); font-weight: 400; font-size: var(--text-xs); }
+
+.onboarding-field input {
+  min-width: 0;
+  min-height: 52px;
+  padding: var(--space-sm) var(--space-md);
+  border: 1px solid var(--color-onboarding-border);
+  border-radius: var(--radius-control);
+  background: var(--color-onboarding-white);
+  color: var(--color-onboarding-ink);
+  font-size: var(--text-md);
+  caret-color: var(--color-onboarding-focus);
+}
+
+.onboarding-field input::placeholder { color: var(--color-onboarding-muted); }
+.onboarding-field input:focus-visible { outline-offset: -3px; }
+.onboarding-field input[aria-invalid='true'] { border-color: var(--color-onboarding-error); }
+.onboarding-hint, .onboarding-error { min-height: 1lh; font-size: var(--text-xs); }
+.onboarding-hint { color: var(--color-onboarding-muted); }
+.onboarding-error { color: var(--color-onboarding-error); }
+.onboarding-form .onboarding-button-primary { margin-block-start: var(--space-xs); }
+.onboarding-form .onboarding-button-back { margin-block-start: calc(-1 * var(--space-xs)); }
+
+@media (hover: hover) {
+  .onboarding-button-primary:hover:not(:disabled) { background: var(--color-onboarding-hover); color: var(--color-onboarding-white); }
+  .onboarding-button-quiet:hover:not(:disabled), .onboarding-button-back:hover:not(:disabled),
+  .onboarding-field input:hover:not(:disabled) { background: var(--color-onboarding-surface); }
+}
+
+@media (max-width: 37.5rem) {
+  .onboarding-header { padding-block: var(--space-sm); }
+  .onboarding-wordmark { font-size: var(--text-section); }
+  .onboarding::before, .onboarding::after { width: 30%; opacity: 0.66; }
+  .onboarding-main { padding-block: var(--space-32) var(--space-2xl); }
+  .onboarding-lede { max-width: 34ch; text-wrap: balance; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .onboarding-button { transition: none; }
+  .onboarding-button:active:not(:disabled) { transform: none; }
+}

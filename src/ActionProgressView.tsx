@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { ArrowLeft, ArrowRight, RefreshCw, Trash2 } from 'lucide-react';
+import { Activity, ArrowLeft, ArrowRight, RefreshCw, Trash2 } from 'lucide-react';
 import type { ActionProgress, ProgressVersion } from './actionProgress';
 import type { ActionRecord, ReviewPlan } from './evolution';
 import { formatMetric, formatRange, metrics, shiftDate } from './orders';
@@ -100,7 +100,7 @@ export default function ActionProgressView({ storeId, storePicker, selected, sel
     else requestAnimationFrame(() => heading.current?.focus());
     changed();
   }
-  return <div className="semantic-scroll"><div className="semantic-content progress-workspace">
+  return <div className="semantic-scroll"><div className="semantic-content">
     <header className="semantic-heading"><div className="semantic-heading-main">
       <div className="semantic-navigation">{sidebar}<button className="text-button semantic-back" type="button" onClick={selected ? () => open() : back}>
         <ArrowLeft size={16} aria-hidden="true" />{selected ? '全部进度' : '返回分析'}</button></div>
@@ -110,7 +110,11 @@ export default function ActionProgressView({ storeId, storePicker, selected, sel
     {notice && <p className="semantic-meta" role="status">{notice}</p>}
     {storeId && !records && !error && <p role="status">正在读取进度…</p>}
     {!storeId && <p className="semantic-empty">请选择门店。</p>}
-    {records && !selected && (!records.length ? <p className="semantic-empty">确认执行分析中的具体方案后，就能在这里查看进度。</p> :
+    {records && !selected && (!records.length ? <section className="panel progress-empty" aria-labelledby="progress-empty-title">
+      <Activity size={20} aria-hidden="true" />
+      <div><h2 id="progress-empty-title">暂无跟踪记录</h2>
+        <p>在分析中确认方案已执行后，就能在这里查看进度。</p></div>
+    </section> :
       <div className="semantic-list">{records.map((record) => {
         const active = record.versions.find(({ action }) => action.id === record.activeId)!;
         const latest = active.reviews.at(-1);

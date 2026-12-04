@@ -7,17 +7,17 @@ npm ci
 npm run dev
 ```
 
-打开终端显示的本机地址。`npm run build` 生成前端产物，构建后用 `npm run preview` 启动带 Pi 服务的本机预览。
+打开终端显示的本机地址。首次从首页打开时，可以跟随引导新增店铺，也可以跳过并进入经营看板。`npm run build` 生成前端产物，构建后用 `npm run preview` 启动带 Pi 服务的本机预览。
 
 ## macOS 桌面版
 
-在 Mac 上运行 `npm ci` 和 `npm run desktop:build`。在 `release/` 中双击「小店参谋.app」，或解压同目录中的 ZIP 后打开应用。构建架构与当前 Node.js 一致，首次构建会下载 Electron。
+在 Mac 上运行 `npm ci` 和 `npm run desktop:build`，将演示版打包到 `release/demo/`。解压其中的 ZIP 后，双击「小店参谋.app」。构建架构与当前 Node.js 一致，首次构建会下载 Electron。
 
 桌面版用 Electron 运行现有界面和 Pi 服务，可离线使用规则演示。它沿用本机账号下的模型配置。订单、分析记录和界面偏好存放在桌面应用自己的数据目录，之前在浏览器导入的订单可在桌面版重新导入。构建产物使用本地签名，分发到其他 Mac 时可能需要通过系统设置允许打开。
 
 Mac 菜单栏的「演示场景」可切换订单量下滑、客单价下滑和查询失败与重试。
 
-运行 `npm run desktop:build:clean` 可另行打包「小店参谋（空白版）」。首次启动只显示空的默认看板，需自行新增门店、导入订单和配置模型。空白版使用独立的本机数据目录。
+运行 `npm run desktop:build:clean` 可将「小店参谋」空白版打包到 `release/`。每次新打开桌面窗口都会显示欢迎页，可以继续新增门店或跳过进入经营看板。使用分析功能前需导入订单和配置模型。空白版使用独立的本机数据目录。
 
 ## 使用 Pi
 

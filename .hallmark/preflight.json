@@ -1,11 +1,11 @@
 {
-  "scanned": "2026-11-27",
+  "scanned": "2026-12-04",
   "findings": {
-    "product": "src/App.tsx renders the existing overview and advice screens, with a shared sticky header and settings drawer.",
-    "material": "src/Dashboard.tsx and src/Analysis.tsx present local operating figures, period comparisons, and the evidence behind a diagnosis.",
-    "framework": "package.json specifies React, TypeScript, Vite, and ECharts.",
-    "palette": "src/styles/tokens.css defines the pale yellow paper surfaces and the existing font preferences."
+    "product": "src/App.tsx owns workspace entry, store selection, the dashboard and analysis routes.",
+    "material": "The supplied image sets the visual direction. src/semanticsApi.ts exposes the existing store creation operation.",
+    "framework": "package.json specifies React, TypeScript, Vite, Geist and Lucide.",
+    "palette": "src/styles/tokens.css defines the app's ice-blue workspace palette, spacing scale and CJK font stack."
   },
-  "preserve": ["Overview and advice entry points", "Data and diagnosis workflows", "Pale yellow and the user's font settings"],
-  "introduce": ["Compact navigation with active underlines", "One ruled surface for the three period metrics", "Explicit speaker labels in the conversation"]
+  "preserve": ["Workspace and demo deep links", "Existing store saving and selection", "Shared spacing and font stack"],
+  "introduce": ["Two-screen onboarding with a typographic welcome", "Reference-led blue-green edge lighting", "Optional store creation before workspace entry"]
 }

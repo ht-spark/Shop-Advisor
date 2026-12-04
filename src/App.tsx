@@ -17,12 +17,14 @@ import type { SemanticSelection } from './SemanticsWorkspace';
 import type { SemanticStore } from './semantics';
 import { removeBoardDrafts } from './boardDraft';
 import { cleanEdition } from './buildEdition';
+import { Onboarding, storeSetupHash } from './Onboarding';
 
 const ImportOrders = lazy(() => import('./ImportOrders'));
 const Analysis = lazy(() => import('./Analysis'));
 const Dashboard = lazy(() => import('./Dashboard'));
 const selectableScenes = sceneKeys;
 const modelPreference = 'shop-advisor.selected-model';
+const onboardingPreference = 'shop-advisor.onboarding-completed';
 const emptyBindings: Record<string, string> = {};
 const thinkingPreference = 'shop-advisor.thinking-levels';
 type View = 'dashboard' | 'analysis';
@@ -78,7 +80,35 @@ function readThinkingLevels(): Record<string, ThinkingLevel> {
   } catch { return {}; }
 }
 
+function onboardingStorage() {
+  const protocol = window.location.protocol;
+  return protocol === 'shop-advisor:' || protocol === 'shop-advisor-workspace:' ? sessionStorage : localStorage;
+}
+
+function initialEntry(): 'welcome' | 'workspace' {
+  const params = new URLSearchParams(window.location.search);
+  if (['view', 'scene', 'store', 'dataset', 'board', 'days', 'from', 'to', 'channel', 'time', 'metric', 'dimension']
+    .some((key) => params.has(key))) return 'workspace';
+  try { return onboardingStorage().getItem(onboardingPreference) === '1' ? 'workspace' : 'welcome'; }
+  catch { return 'welcome'; }
+}
+
 export function App() {
+  const [entry, setEntry] = useState<'welcome' | 'workspace' | 'entered'>(initialEntry);
+
+  function enterWorkspace(store?: SemanticStore) {
+    const url = new URL(window.location.href);
+    if (!url.hash || url.hash === storeSetupHash) url.hash = '';
+    if (store) url.searchParams.set('store', store.id);
+    window.history.replaceState(null, '', url);
+    try { onboardingStorage().setItem(onboardingPreference, '1'); } catch { /* Continue in this tab. */ }
+    setEntry('entered');
+  }
+
+  return entry === 'welcome' ? <Onboarding onEnter={enterWorkspace} /> : <Workspace focusOnEntry={entry === 'entered'} />;
+}
+
+function Workspace({ focusOnEntry }: { focusOnEntry: boolean }) {
   const [semantics, setSemantics] = useState<SemanticWorkspace>();
   const [semanticsRevision, setSemanticsRevision] = useState(0);
   const [storeDirectory, setStoreDirectory] = useState<AnalysisStores>();
@@ -102,7 +132,7 @@ export function App() {
   });
   const [thinkingLevels, setThinkingLevels] = useState(readThinkingLevels);
   const settingsTrigger = useRef<HTMLElement | null>(null);
-  const focusNextHeading = useRef(false);
+  const focusNextHeading = useRef(focusOnEntry);
   const headingRef = useCallback((heading: HTMLHeadingElement | null) => {
     if (!heading || !focusNextHeading.current) return;
     focusNextHeading.current = false;
@@ -443,7 +473,7 @@ export function App() {
       </header>
       {loading || (!storeDirectory && !storeLoadError) ? (
         <main id="workspace" className="workspace source-unavailable">
-          <h1 id="page-title" tabIndex={-1} ref={headingRef}>正在读取门店和订单</h1>
+          <h1 id="page-title">正在读取门店和订单</h1>
         </main>
       ) : (
         <Suspense fallback={<main id="workspace" className="workspace" role="status">{view === 'dashboard' ? '正在打开经营看板…' : '正在打开分析…'}</main>}>

@@ -711,19 +711,19 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
 
   return <div className="semantic-scroll">
     <div className="semantic-content">
-      <div className="semantic-heading">
+      <header className="semantic-heading">
         <div className="semantic-heading-main">
           <div className="semantic-navigation">{sidebar}<button type="button" className="text-button semantic-back" onClick={close}><ArrowLeft size={16} aria-hidden="true" />{returnLabel}</button></div>
           <h1 id="semantic-title" ref={heading} tabIndex={-1}>{library || memoryPage ? currentTab.label : '业务背景'}</h1>
         </div>
-        <div className={`semantic-store-controls${library ? ' experience-store-controls' : ''}`}>
+        <div className="semantic-store-controls">
           <OptionPicker label="选择门店" value={storeId ?? ''} disabled={!storeOptions.length || Boolean(busy)}
             summary={activeStore?.name ?? '选择门店'} icon={<Store size={16} aria-hidden="true" />}
             options={storeOptions} onChange={selectStore} />
           {!library && !memoryPage && <button type="button" className={workspace && !workspace.binding ? 'button button-primary' : 'button button-outline'}
             disabled={loading} onClick={() => setManagingStores(true)}><Settings2 size={16} aria-hidden="true" />门店管理</button>}
         </div>
-      </div>
+      </header>
 
       {library && <p className="experience-library-note">分析智能体会参考本门店已启用、且适用条件匹配的经验。</p>}
       {!library && !memoryPage && <div className="semantic-tabs" role="group" aria-label="业务背景分类">
@@ -752,7 +752,7 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
         <p>当前订单版本尚未绑定门店。{scope === 'business' && `原订单记录的门店为「${dataset.store.name}」。`}</p>
         {store && <button type="button" className="button button-outline" disabled={binding} onClick={() => void link()}>{binding ? '正在绑定' : '绑定到所选门店'}</button>}
       </div>}
-      {library && !loading && !error && !store && <p className="semantic-empty experience-empty">{stores.length ? '选择门店查看经验。' : '此数据范围还没有门店。'}</p>}
+      {library && !loading && !error && !store && <p className="panel semantic-empty-state" role="status">{stores.length ? '选择门店查看经验。' : '此数据范围还没有门店。'}</p>}
 
       {(!library || store) && <div className="semantic-toolbar">
         <div className="semantic-search">
@@ -777,12 +777,12 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
         {visible.map((entry) => <EntryRow key={entry.id} entry={entry} edit={(history) => void editEntry(entry, history)}
           setStatus={(status) => void setEntryStatus(entry, status)} manage={(operation) => manage(entry, operation)} busy={busy === entry.id} />)}
       </section>}
-      {store && library && visible.length === 0 && <p className="semantic-empty experience-empty">
+      {store && library && !loading && !error && visible.length === 0 && <p className="panel semantic-empty-state" role="status">
         {query || kind || status
           ? status === 'deleted' && !query && !kind ? '暂无已删除的经验。' : '没有符合筛选条件的经验。'
           : '这家门店还没有经验。记录诊断反馈或行动效果后，可以生成经验草稿。'}
       </p>}
-      {!library && !loading && !error && visible.length === 0 && <div className="semantic-empty-state" role="status">
+      {!library && !loading && !error && visible.length === 0 && <div className="panel semantic-empty-state" role="status">
         {!store ? <p>{stores.length ? '选择门店后查看条目。' : '在「门店管理」中先新建一家门店。'}</p>
           : filtered ? <>
             <p>没有符合当前筛选条件的条目。</p>

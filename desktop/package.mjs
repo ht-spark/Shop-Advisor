@@ -10,14 +10,14 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 const root = fileURLToPath(new URL('..', import.meta.url));
-const out = join(root, 'release');
 const clean = process.argv.includes('--clean');
-const productName = clean ? '小店参谋（空白版）' : '小店参谋';
+const out = clean ? join(root, 'release') : join(root, 'release', 'demo');
+const productName = '小店参谋';
 const frontend = join(root, clean ? 'dist-clean' : 'dist');
 const electronVersion = '45.5.0';
 
 async function createIcon(work) {
-  const svg = await readFile(join(root, 'public', 'favicon.svg'));
+  const svg = await readFile(join(root, 'desktop', 'app-icon.svg'));
   const sizes = { ic07: 128, ic08: 256, ic09: 512, ic10: 1024, ic11: 32, ic12: 64, ic13: 256, ic14: 512 };
   const images = Object.entries(sizes).map(([type, size]) => {
     const png = new Resvg(svg, { fitTo: { mode: 'width', value: size } }).render().asPng();
@@ -69,7 +69,6 @@ try {
     dir: source,
     out,
     name: productName,
-    executableName: 'ShopAdvisor',
     appBundleId: clean ? 'com.shopadvisor.workspace' : 'com.shopadvisor.desktop',
     platform: 'darwin',
     arch: process.arch,
@@ -78,6 +77,7 @@ try {
     asar: { unpackDir: 'node_modules/node-pty/**' },
     ignore: [/\/node_modules\/\.cache(?:\/|$)/],
     icon: await createIcon(work),
+    extendInfo: { CFBundleIconFile: 'ShopAdvisor.icns' },
     afterExtract: [async ({ buildPath }) => {
       const resources = join(buildPath, 'Electron.app', 'Contents', 'Resources');
       await Promise.all([

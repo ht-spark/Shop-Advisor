@@ -1,5 +1,29 @@
 [
  {
+  "date": "2026-12-04",
+  "theme": "custom",
+  "shape": "two-screen welcome and setup",
+  "axes": "light/grotesk-heavy/cool",
+  "hero": "poster",
+  "nav": "wordmark and skip",
+  "footer": "none",
+  "imagery": "typography and CSS edge light",
+  "photos": [],
+  "entry": "first visit to the workspace home",
+  "fingerprint": "poster|type|edge-aligned|no footer|store form|center action",
+  "sections": [
+   "welcome",
+   "store setup"
+  ],
+  "signature": "a bold Chinese headline between blue-green bands of light",
+  "waived": [
+   "79"
+  ],
+  "prompt": "按参考图新增应用介绍与店铺设置两页，允许跳过。",
+  "finishReview": "In-thread. Checked both screens at four widths, softened the edge light, grew the headline, and exercised the store form, skip, validation and retry in Chrome.",
+  "mode": "build"
+ },
+ {
   "date": "2026-12-03",
   "mode": "redesign",
   "depth": "restyle",
