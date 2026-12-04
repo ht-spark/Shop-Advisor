@@ -3,6 +3,7 @@ import { dimensions, makeContext, metricKeys, sceneKeys, type Context, type Metr
 import type { SemanticSnapshot } from './semantics';
 import type { PiClarification, WorkbookAttachment } from './piApi';
 import { finishTraceCalls, type AnalysisRound } from './analysisTrace';
+import { cleanEdition } from './buildEdition';
 
 export type Message = { author: 'user' | 'assistant'; text: string };
 export type Draft = { prompt: string; metric?: Metric; period?: Period; issue?: SemanticSnapshot['issues'][number] };
@@ -67,6 +68,7 @@ export function readTasks(): AnalysisTask[] {
           : round),
       })) : [];
     }
+    if (cleanEdition) return [];
     const legacy: unknown = JSON.parse(localStorage.getItem('shop-advisor-demo.records.v2') ?? localStorage.getItem('shop-advisor-demo.records.v1') ?? '[]');
     if (!Array.isArray(legacy)) return [];
     return legacy.flatMap((item) => {

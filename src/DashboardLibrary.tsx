@@ -1,4 +1,4 @@
-import { ArrowLeft, FileSpreadsheet, LayoutDashboard, Pencil, Plus, Trash2 } from 'lucide-react';
+import { ArrowLeft, FileSpreadsheet, LayoutDashboard, Pencil, Plus } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { defaultBoard, type SavedBoard } from './boardLibrary';
 import type { Dataset } from './orders';
@@ -67,8 +67,10 @@ export function DashboardLibrary({ workspaceId = 'workspace', titleId = 'page-ti
             <h2>{board.name}</h2>
             {active === board.id && <span className="board-card-status">当前展示</span>}
           </div>
-          <p className="board-card-source"><FileSpreadsheet size={15} aria-hidden="true" /><span>{filename ?? (board.datasetId ? '找不到已绑定的订单文件' : store.scope === 'demo' ? '演示数据' : '暂无订单')}</span></p>
-          {!preset && !board.plan && <p className="board-card-status">待配置图表</p>}
+          <div className="board-card-details">
+            <p className="board-card-source"><FileSpreadsheet size={15} aria-hidden="true" /><span>{filename ?? (board.datasetId ? '找不到已绑定的订单文件' : store.scope === 'demo' ? '演示数据' : '暂无订单')}</span></p>
+            {!preset && !board.plan && <p className="board-card-status">待配置图表</p>}
+          </div>
           <div className="board-card-actions">
             <button type="button" className="button button-outline" onClick={() => edit(board.id)}>
               <Pencil size={15} aria-hidden="true" />编辑
@@ -79,7 +81,7 @@ export function DashboardLibrary({ workspaceId = 'workspace', titleId = 'page-ti
             {!preset && <button type="button" className="text-button board-card-delete" onClick={(event) => {
               previousTrigger.current = event.currentTarget;
               setDeleting(board);
-            }}><Trash2 size={15} aria-hidden="true" />删除</button>}
+            }}>删除</button>}
           </div>
         </li>;
       })}

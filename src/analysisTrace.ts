@@ -1,3 +1,4 @@
+import type { MemoryReference } from './semantics';
 import type { actionFor, Call, Report } from './demo';
 import type { ActionRecord } from './evolution';
 import type { Context, Dimension } from './orders';
@@ -17,6 +18,8 @@ export type AnalysisRound = {
   status: 'running' | 'waiting' | 'complete' | 'partial' | 'failed' | 'cancelled';
   calls: TraceCall[];
   clarification?: { question: string; answer?: string };
+  memories?: MemoryReference[];
+  memoryContextId?: string;
   answered?: { question: string; answer: string };
   skill?: SkillTrace;
   insight?: Report['insight'];

@@ -9,6 +9,7 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "desktop:build": "npm run build && node desktop/package.mjs",
+    "desktop:build:clean": "tsc --noEmit && vite build --mode clean --outDir dist-clean && node desktop/package.mjs --clean",
     "test:semantics": "node tests/run-semantics.mjs"
   },
   "dependencies": {

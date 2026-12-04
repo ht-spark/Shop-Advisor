@@ -1,10 +1,10 @@
-import { ArrowRight, ChevronDown, Info, LayoutDashboard, Plus, Settings2, Store, Upload } from 'lucide-react';
+import { ArrowRight, ChevronDown, Info, LayoutDashboard, Settings2, Store, Upload } from 'lucide-react';
 import { useEffect, useRef, useState, type ComponentProps, type Ref } from 'react';
 import { Breakdown, ChartLegend } from './Breakdown';
 import { dashboardInsight } from './demo';
 import { datasetOptions, formatDifference, formatMetric, incompleteNotice, isComparable, metricDefinitions, metricKeys, metrics, percentChange, slotLabel, type Context, type Dataset, type Dimension, type Metric, type Period, type Summary } from './orders';
 import { Delta } from './ui';
-import { TrendChart, TrendTable } from './TrendChart';
+import { TrendChart, TrendTable } from './DashboardCharts';
 import { DateControls } from './WorkspaceControls';
 import { DashboardDesigner } from './DashboardDesigner';
 import { GeneratedDashboard } from './GeneratedDashboard';
@@ -14,11 +14,12 @@ import type { ComposerModels } from './ComposerModels';
 import { defaultBoard, type SavedBoard } from './boardLibrary';
 import { DashboardLibrary } from './DashboardLibrary';
 import { isEmptyStoreDataset, type SemanticStore } from './semantics';
+import { boardDraftKey } from './boardDraft';
+import { cleanEdition } from './buildEdition';
 
 type Props = {
   active: boolean; help?: { target: 'import' | 'period' | 'filters' | 'boards'; id: string };
-  stores: SemanticStore[]; store?: SemanticStore; storeError: boolean;
-  chooseStore: (id: string) => void; createStore: () => void; reloadStores: () => void;
+  store?: SemanticStore; stores: SemanticStore[]; onSelectStore: (id: string) => void; storeError: boolean; onAddFirstStore: () => void;
   summary: Summary; headingRef: Ref<HTMLHeadingElement>; pickMetric: (metric: Metric) => void;
   dataset: Dataset; context: Context; onImport: (id: string, trigger: HTMLElement) => void;
   period: Period; pickPeriod: (period: Period) => void;
@@ -33,14 +34,15 @@ type Props = {
 };
 
 export default function Dashboard({ active, help, summary, headingRef, pickMetric, onAnalyze, period, pickPeriod, composerModels, rulesFor,
-  stores, store, storeError, chooseStore, createStore, reloadStores,
-  dataset, context, dimension, available, pickDimension, onImport, boards, activeBoard, imports, presetDatasetId,
+  store, stores, onSelectStore, storeError, onAddFirstStore, dataset, context, dimension, available, pickDimension, onImport, boards, activeBoard, imports, presetDatasetId,
   missingDataset, storageError, onSelect, onCreate, onDelete, onSave }: Props) {
   const [showTable, setShowTable] = useState(false);
   const [mode, setMode] = useState<'view' | 'library' | 'editor'>('view');
   const [editorId, setEditorId] = useState<string>();
   const [hasUnsavedEdits, setHasUnsavedEdits] = useState(false);
   const manageTrigger = useRef<HTMLButtonElement>(null);
+  const importButton = useRef<HTMLButtonElement>(null);
+  const focusImport = useRef(false);
   const openedHelp = useRef<string>(undefined);
   const titleId = active ? 'page-title' : 'dashboard-page-title';
   const workspaceId = active ? 'workspace' : 'dashboard-workspace';
@@ -63,31 +65,36 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
     setMode('library');
   }
 
-  function canDiscardDraft() {
-    return !hasUnsavedEdits || window.confirm('当前修改尚未保存。要放弃修改吗？');
-  }
-
   useEffect(() => {
     if (!active || !help || openedHelp.current === help.id) return;
     openedHelp.current = help.id;
-    if (mode === 'editor' && hasUnsavedEdits && !window.confirm('当前看板有未保存的修改。要离开编辑页吗？')) return;
     setMode(help.target === 'period' || !store || (help.target === 'import' && !canImport) ? 'view' : help.target === 'import' ? 'editor' : 'library');
-    if (help.target === 'import') setEditorId(activeId);
-    setHasUnsavedEdits(false);
+    if (help.target === 'import') {
+      setEditorId(activeId);
+      focusImport.current = canImport;
+    }
     requestAnimationFrame(() => {
+      if (help.target === 'import' && canImport) return;
       const target = document.getElementById(help.target === 'period' ? 'range-settings' : 'page-title') ?? document.getElementById('page-title');
       if (!target) return;
       target.tabIndex = -1;
       target.focus({ preventScroll: true });
       target.scrollIntoView({ block: 'nearest' });
     });
-  }, [active, help, mode, hasUnsavedEdits, store, canImport, activeId]);
+  }, [active, help, store, canImport, activeId]);
 
-  function openEditor(id: string) {
+  function openEditor(id: string, forImport = false) {
+    focusImport.current = forImport;
     onSelect(id);
     setEditorId(id);
     setMode('editor');
   }
+
+  useEffect(() => {
+    if (!active || !editing || !focusImport.current) return;
+    focusImport.current = false;
+    importButton.current?.focus();
+  }, [active, editing, help]);
 
   function savePlan(plan: DashboardPlan) {
     if (!activeBoard || !editing) return '找不到要保存的看板。';
@@ -103,6 +110,28 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
     } catch (error) {
       return error instanceof Error ? error.message : '无法保存看板。';
     }
+  }
+
+  function emptyPreset() {
+    return <>
+      <section className="panel dashboard-empty" aria-labelledby="dashboard-empty-title">
+        <h2 id="dashboard-empty-title">默认预设</h2>
+        <p>{storeError ? '无法读取门店，请重试。' : missingDataset ? '已绑定的订单文件不可用，请重新导入。' : '导入订单后，营业额、订单量和客单价会显示在这里。'}</p>
+        {!storeError && (store ? <button type="button" className="button button-primary" onClick={(event) => onImport(defaultBoard, event.currentTarget)}>
+          <Upload size={15} aria-hidden="true" />导入订单</button>
+          : <button type="button" className="button button-primary" onClick={onAddFirstStore}>新增门店</button>)}
+      </section>
+      <section className="metric-grid" aria-label="经营指标">
+        {metricKeys.map((key) => <article className="metric-card" key={key}>
+          <h2>{metrics[key]}</h2><div className="metric-value">—</div>
+        </article>)}
+      </section>
+      <div className="overview-grid">
+        <section className="panel chart-panel"><div className="chart-header"><h2>经营趋势</h2></div><p className="form-caption">暂无趋势数据</p></section>
+        <section className="panel insight-panel"><div className="insight-header"><h2>经营提示</h2></div><p className="insight-content">暂无经营提示</p></section>
+      </div>
+      <section className="panel chart-panel"><div className="chart-header"><h2>分项对比</h2></div><p className="form-caption">暂无分项数据</p></section>
+    </>;
   }
 
   if (store && (mode === 'library' || (mode === 'editor' && !editing))) {
@@ -125,17 +154,20 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
             <p>{store.name} · {missingDataset ? '订单文件不可用' : dataset.source.kind === 'import' ? dataset.source.filename : '演示数据'}</p>
           </div>
           <div className="board-card-actions">
-            {canImport && <button type="button" className="button button-outline" onClick={(event) => onImport(editing.id, event.currentTarget)}>
-              <Upload size={15} aria-hidden="true" />导入文件
+            {canImport && <button ref={importButton} type="button" className="button button-primary" onClick={(event) => onImport(editing.id, event.currentTarget)}>
+              <Upload size={15} aria-hidden="true" />导入订单
             </button>}
             <button type="button" className="text-button" onClick={closeDesigner}>返回智能看板</button>
           </div>
         </header>
-        {!canImport && <p className="form-caption">导入经营订单时，请返回经营概览并选择或新建经营门店。</p>}
-      </section> : <DashboardDesigner key={`${dataset.id}:${editing.id}`} titleId={titleId} boardName={editing.name} dataset={dataset} context={context} rulesFor={rulesFor}
+        {!canImport && <p className="form-caption">导入经营订单前，请在经营概览中选择经营门店，或在「业务背景」中新增门店。</p>}
+      </section> : <DashboardDesigner key={`${dataset.id}:${editing.id}`} draftKey={boardDraftKey(store.id, editing.id, dataset.id)}
+        titleId={titleId} boardName={editing.name} dataset={dataset} context={context} rulesFor={rulesFor}
         preset={preset} initial={editing.plan} composerModels={composerModels} onSave={savePlan} onUnsavedChange={setHasUnsavedEdits}
-        onImport={canImport ? (trigger) => { if (canDiscardDraft()) onImport(editing.id, trigger); } : undefined}
-        close={() => { if (canDiscardDraft()) closeDesigner(); }} />}
+        importButton={importButton} onImport={canImport ? (trigger) => {
+          if (!hasUnsavedEdits || window.confirm('更换订单文件后会打开新数据对应的草稿。要继续吗？')) onImport(editing.id, trigger);
+        } : undefined}
+        close={closeDesigner} />}
     </main>;
   }
 
@@ -146,17 +178,17 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
           <h1 id={titleId} tabIndex={-1} ref={headingRef}>{activeBoard?.name ?? '经营概览'}</h1>
           {store && <p className="store-caption">{store.scope === 'demo' ? '演示数据' : '经营数据'}</p>}
         </div>
-        <div className="dashboard-store">
+        {stores.length > 0 && <div className="board-store-picker">
           <OptionPicker label="选择门店" showLabel={false} value={store?.id ?? ''} summary={store?.name ?? '选择门店'}
-            icon={<Store size={16} aria-hidden="true" />} options={stores.map((item) => ({
-              value: item.id, label: item.name, description: item.scope === 'demo' ? '演示数据'
-                : stores.some((other) => other.id !== item.id && other.name === item.name) ? item.id.slice(0, 8) : undefined,
-            }))} onChange={chooseStore}
-            footer={storeError ? { label: '重新读取门店', icon: <Store size={15} aria-hidden="true" />, onClick: reloadStores }
-              : { label: '新建门店', icon: <Plus size={15} aria-hidden="true" />, onClick: createStore }} />
-        </div>
+            icon={<Store size={16} aria-hidden="true" />} onChange={onSelectStore}
+            options={stores.map((item) => ({ value: item.id, label: item.name,
+              description: [item.scope === 'demo' ? '演示数据' : '经营数据',
+                stores.some((other) => other.id !== item.id && other.name === item.name && other.scope === item.scope) ? item.id.slice(0, 8) : undefined].filter(Boolean).join(' · '),
+            }))} />
+        </div>}
       </div>
-      {store ? <><div className="board-toolbar board-toolbar-sticky">
+      {store ? <>
+      <div className="board-toolbar board-toolbar-sticky">
         <div className="board-management" role="group" aria-label="看板管理">
           <OptionPicker label="选择看板" showLabel={false} value={activeId}
             icon={<LayoutDashboard size={16} aria-hidden="true" />} onChange={(id) => { if (id !== activeId) onSelect(id); }}
@@ -166,8 +198,13 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
         </div>
         {!missingDataset && !noOrders && <DateControls dataset={dataset} context={context} period={period} pickPeriod={pickPeriod} />}
       </div>
-      {missingDataset ? <p role="status">{storageError ? '无法读取本机订单。' : '找不到这张看板的订单文件。'}请在智能看板中编辑当前看板并重新导入。</p> :
-        noOrders ? <section className="source-unavailable"><h2>这张看板暂无订单</h2><p>在「智能看板」中编辑这张看板并导入本店订单。</p></section> :
+      {missingDataset || noOrders ? cleanEdition && !activeBoard ? emptyPreset() : <section className="panel dashboard-empty" aria-labelledby="dashboard-empty-title">
+        <h2 id="dashboard-empty-title">{missingDataset ? '订单文件不可用' : '这张看板暂无订单'}</h2>
+        <p>{missingDataset && storageError ? '暂时无法读取本机订单。' : canImport ? '导入本店的 CSV 或 Excel 订单，即可查看营业额、订单量和客单价。' : '请选择经营门店查看订单。'}</p>
+        {canImport && <button type="button" className="button button-primary" onClick={() => openEditor(activeId, true)}>
+          前往看板编辑 <ArrowRight size={15} aria-hidden="true" />
+        </button>}
+      </section> :
         activeBoard && !activeBoard.plan ? <p role="status">这张看板还没有图表，可在智能看板中编辑。</p> : <>
       {(filters.channel || filters.timeSlot || missing) && <div className="scope-strip" aria-label="当前统计条件">
         {filters.channel && <span className="scope-filter">{filters.channel}</span>}
@@ -204,7 +241,9 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
           </div>
           <div className="chart-meta">
             <ChartLegend />
-            <button type="button" className="text-button chart-data-toggle" aria-pressed={showTable} aria-controls="trend-visual" onClick={() => setShowTable(!showTable)}>数据表</button>
+            <button type="button" className="text-button chart-data-toggle" aria-controls="trend-visual" onClick={() => setShowTable(!showTable)}>
+              {showTable ? '返回趋势图' : '数据表'}
+            </button>
           </div>
           <div id="trend-visual">{showTable ? <TrendTable metric={metric} daily={summary.daily} /> : <TrendChart metric={metric} daily={summary.daily} />}</div>
         </section>
@@ -236,7 +275,7 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
           <summary>指标口径 <ChevronDown size={14} aria-hidden="true" /></summary>
           <p>{metricKeys.map((key) => `${metricDefinitions[key].label}：${metricDefinitions[key].definition}`).join(' ')}</p>
         </details>
-      </div></>}</> : <p role="status">{storeError ? '无法读取门店，请重试。' : '请选择一家门店查看经营数据。'}</p>}
+      </div></>}</> : cleanEdition ? emptyPreset() : <p role="status">{storeError ? '无法读取门店，请重试。' : '请选择一家门店查看经营数据。'}</p>}
     </main>
   );
 }

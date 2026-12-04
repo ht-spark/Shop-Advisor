@@ -3,7 +3,7 @@ import { dateCount, dimensionKeys, dimensions, isDate, makeContext, metricKeys, 
 export const boardMetrics = { ...metrics, bundle_share: '组合订单占比' } as const;
 export const boardKinds = { metric: '指标卡', trend: '趋势图', bar: '柱状图', table: '明细表', insight: '经营提示', comparison: '分项对比' } as const;
 export const boardWidths = ['third', 'half', 'full'] as const;
-export const boardThemes = { warm: '冰白柠檬', lake: '湖蓝', pine: '松绿', plum: '暮紫' } as const;
+export const boardThemes = { warm: '浅蓝青柠', lake: '湖蓝', pine: '松绿', plum: '暮紫' } as const;
 export const boardDensities = { comfortable: '舒展', compact: '紧凑' } as const;
 export const boardChartStyles = { line: '折线图', area: '面积图', columns: '分组柱状图', horizontal: '横向条形图' } as const;
 export type BoardMetric = keyof typeof boardMetrics;

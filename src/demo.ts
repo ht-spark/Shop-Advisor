@@ -1,47 +1,112 @@
 import type { ActionDecision, ActionPlan, ExperienceUse, RecallCandidate } from './evolution';
 import type { SemanticSnapshot } from './semantics';
+import { cleanEdition } from './buildEdition';
 import { datesIn, formatMetric, formatMinuteRange, formatRange, incompleteNotice, isComparable, percentChange, queryBreakdown, queryMetrics, shiftDate, slotLabel, timeSlots, type Context, type Dataset, type DetailRow, type Dimension, type Order, type Scene, type Summary, type TimeSlot } from './orders';
 
-const store = { id: 'qingchuang-wensan', name: '晴窗咖啡（文三路店）' };
-const range = { start: '2026-10-30', end: '2026-11-26' };
-const usualOrders = [66, 79, 72, 64, 69, 76, 72];
-const salesWeeks = [[64, 77, 70, 62, 67, 74, 70], [67, 76, 70, 63, 66, 75, 68], usualOrders, [67, 78, 73, 65, 70, 74, 71]];
-const laterOrders = [55, 62, 59, 51, 60, 61, 58];
-const quieterOrders = [58, 69, 63, 53, 65, 57, 61];
-const usualTicket = [3440, 3520, 3450, 3310, 3480, 3420, 3490];
-const usualAfternoon = [24, 29, 27, 23, 26, 28, 26];
-const quieterAfternoon = [16, 20, 20, 15, 18, 16, 19];
-const demoDatasets = new Map<Scene, Dataset>();
+// Keep sample data out of the clean build, including the generated follow-up orders.
+const samples = typeof __SHOP_ADVISOR_CLEAN__ !== 'undefined' && __SHOP_ADVISOR_CLEAN__ ? undefined : (() => {
+  const store = { id: 'qingchuang-wensan', name: '晴窗咖啡（文三路店）' };
+  const range = { start: '2026-10-30', end: '2026-11-26' };
+  const usualOrders = [66, 79, 72, 64, 69, 76, 72];
+  const salesWeeks = [[64, 77, 70, 62, 67, 74, 70], [67, 76, 70, 63, 66, 75, 68], usualOrders, [67, 78, 73, 65, 70, 74, 71]];
+  const laterOrders = [55, 62, 59, 51, 60, 61, 58];
+  const quieterOrders = [58, 69, 63, 53, 65, 57, 61];
+  const usualTicket = [3440, 3520, 3450, 3310, 3480, 3420, 3490];
+  const usualAfternoon = [24, 29, 27, 23, 26, 28, 26];
+  const quieterAfternoon = [16, 20, 20, 15, 18, 16, 19];
+  const demoDatasets = new Map<Scene, Dataset>();
 
-export function demoDataset(scene: Scene): Dataset {
-  const existing = demoDatasets.get(scene);
-  if (existing) return existing;
-  const orders: Order[] = salesWeeks.flatMap((week, weekIndex) => week.flatMap((baseOrders, index) => {
-    const changed = weekIndex === salesWeeks.length - 1;
-    const fewerOrders = changed && scene !== 'ticket';
-    const reducedTicket = changed && scene === 'ticket';
-    const count = scene === 'channel' && changed ? laterOrders[index] : fewerOrders ? quieterOrders[index] : reducedTicket ? usualOrders[index] : baseOrders;
-    const afternoon = fewerOrders ? quieterAfternoon[index] : usualAfternoon[index];
-    const remaining = count - afternoon;
-    const morning = Math.round(remaining * 0.45);
-    const evening = Math.round(remaining * 0.14);
-    const bundles = Math.round(count * (reducedTicket ? 0.17 : 0.36));
-    const date = shiftDate(range.start, weekIndex * 7 + index);
-    const targetCents = quieterOrders[index] * usualTicket[index];
-    return Array.from({ length: count }, (_, row) => {
-      const minute = row < morning ? 570 : row < remaining - evening ? 750
-        : row < count - evening ? (changed && scene === 'missing' ? null : 930) : 1110;
-      return {
-        id: `${date}-${row}`, date, minute, revenueCents: reducedTicket ? Math.floor(targetCents / count) + Number(row < targetCents % count) : usualTicket[index],
-        channel: (scene === 'channel' ? row < Math.ceil(usualOrders[index] / 3) : (row + index) % 3 === 0) ? (scene === 'orders' && row % 2 === 0 ? '平台外送' : '外卖') : '门店',
-        type: (row + index * 7) % count < bundles ? 'bundle' : 'single',
-      };
-    });
-  }));
-  const dataset: Dataset = { id: `demo-${scene}`, store, source: { kind: 'demo', scene }, range, completeDates: datesIn(range), orders };
-  demoDatasets.set(scene, dataset);
-  return dataset;
+  function demoDataset(scene: Scene): Dataset {
+    const existing = demoDatasets.get(scene);
+    if (existing) return existing;
+    const orders: Order[] = salesWeeks.flatMap((week, weekIndex) => week.flatMap((baseOrders, index) => {
+      const changed = weekIndex === salesWeeks.length - 1;
+      const fewerOrders = changed && scene !== 'ticket';
+      const reducedTicket = changed && scene === 'ticket';
+      const count = scene === 'channel' && changed ? laterOrders[index] : fewerOrders ? quieterOrders[index] : reducedTicket ? usualOrders[index] : baseOrders;
+      const afternoon = fewerOrders ? quieterAfternoon[index] : usualAfternoon[index];
+      const remaining = count - afternoon;
+      const morning = Math.round(remaining * 0.45);
+      const evening = Math.round(remaining * 0.14);
+      const bundles = Math.round(count * (reducedTicket ? 0.17 : 0.36));
+      const date = shiftDate(range.start, weekIndex * 7 + index);
+      const targetCents = quieterOrders[index] * usualTicket[index];
+      return Array.from({ length: count }, (_, row) => {
+        const minute = row < morning ? 570 : row < remaining - evening ? 750
+          : row < count - evening ? (changed && scene === 'missing' ? null : 930) : 1110;
+        return {
+          id: `${date}-${row}`, date, minute, revenueCents: reducedTicket ? Math.floor(targetCents / count) + Number(row < targetCents % count) : usualTicket[index],
+          channel: (scene === 'channel' ? row < Math.ceil(usualOrders[index] / 3) : (row + index) % 3 === 0) ? (scene === 'orders' && row % 2 === 0 ? '平台外送' : '外卖') : '门店',
+          type: (row + index * 7) % count < bundles ? 'bundle' : 'single',
+        };
+      });
+    }));
+    const dataset: Dataset = { id: `demo-${scene}`, store, source: { kind: 'demo', scene }, range, completeDates: datesIn(range), orders };
+    demoDatasets.set(scene, dataset);
+    return dataset;
+  }
+
+  function demoReviewDataset(context: Context) {
+    const scene = context.datasetId.slice('demo-'.length) as Scene;
+    const original = demoDataset(scene);
+    const dates = { start: shiftDate(range.end, 1), end: shiftDate(range.end, 7) };
+    const orders = datesIn(dates).flatMap((date, day) => Array.from({ length: [67, 78, 73, 65, 72, 75, 69][day] }, (_, row): Order => ({
+      id: `review-${date}-${row}`, date, minute: row < [20, 23, 22, 19, 24, 23, 21][day] ? 930 : 570,
+      revenueCents: 3450, channel: (row + day) % 3 === 0 ? '外卖' : '门店', type: row % 4 === 0 ? 'bundle' : 'single',
+    })));
+    const dataset: Dataset = { ...original, id: `${original.id}-follow-up`, range: dates, completeDates: datesIn(dates), orders };
+    return dataset;
+  }
+
+  function reviewAction(report: Report): { text: string; call: Call } {
+    const sampleRange = { start: shiftDate(range.end, 1), end: shiftDate(range.end, 3) };
+    const baseline = { start: shiftDate(sampleRange.start, -7), end: shiftDate(sampleRange.end, -7) };
+    const scene = report.context.datasetId.slice('demo-'.length) as Scene;
+    const original = demoDataset(scene);
+    const followUpOrders = [67, 78, 73].flatMap((count, day) => Array.from({ length: count }, (_, row): Order => {
+      const date = shiftDate(sampleRange.start, day);
+      const afternoon = [20, 23, 22][day];
+      return { id: `review-${date}-${row}`, date, minute: row < afternoon ? 930 : 570, revenueCents: 3450,
+        channel: (row + day) % 3 === 0 ? '外卖' : '门店', type: (row + day) % count < [17, 20, 17][day] ? 'bundle' : 'single' };
+    }));
+    const dataset = { ...original, orders: [...original.orders, ...followUpOrders], completeDates: [...original.completeDates, ...datesIn(sampleRange)] };
+    const filters = { ...report.context.filters };
+    if (report.dimension === 'channel' && !filters.channel && report.insight.series) {
+      filters.channel = report.insight.series.label.replace(/订单量$/, '');
+    }
+    if (report.dimension === 'time_slot' && !filters.timeSlot && !filters.timeRange) {
+      filters.timeSlot = (Object.keys(timeSlots) as TimeSlot[]).find((key) => report.insight.series?.label === `${slotLabel(key, report.context.rules)}订单量`)
+        ?? (report.context.rules?.ownerConfigured ? '' : 'afternoon');
+    }
+    const context = { ...report.context, current: sampleRange, previous: baseline, filters };
+    const summary = queryMetrics(dataset, context);
+    const productMix = report.dimension === 'product_mix';
+    const combos = productMix ? queryBreakdown(dataset, context, summary, 'product_mix')[0] : undefined;
+    const scope = filters.timeSlot ? slotLabel(filters.timeSlot, context.rules) : filters.timeRange ? formatMinuteRange(filters.timeRange) : filters.channel;
+    const metric = productMix ? '组合订单占比' : `${scope}订单量`;
+    const unit = productMix ? '%' : ' 单';
+    const current = productMix ? combos?.currentShare ?? null : summary.current.orders;
+    const previous = productMix ? combos?.previousShare ?? null : summary.previous.orders;
+    const value = (amount: number | null) => amount === null ? '缺失' : `${Number(amount.toFixed(1))}${unit}`;
+    return {
+      text: `模拟回看 ${formatRange(sampleRange, true)}。${metric}为 ${value(current)}，对应基线为 ${value(previous)}。行动效果待继续观察。`,
+      call: { tool: 'review_action', label: '行动后指标查询', status: current === null || previous === null ? 'missing' : 'ok', input: { ...context, watch: metric },
+        output: { metric, current, previous, unit: unit.trim(), sample: '模拟后续数据' } },
+    };
+  }
+  return { demoDataset, demoReviewDataset, reviewAction,
+    breakdownFailure: { code: 'DEMO_QUERY_TIMEOUT', message: '查询超时，请重试。' },
+  };
+})();
+
+function demoSamples() {
+  if (!samples) throw new Error('此版本仅使用实际订单。');
+  return samples;
 }
+
+export const demoDataset = (scene: Scene) => demoSamples().demoDataset(scene);
+export const demoReviewDataset = (context: Context) => demoSamples().demoReviewDataset(context);
+export const reviewAction = (report: Report) => demoSamples().reviewAction(report);
 
 export type Call = {
   id?: string;
@@ -51,7 +116,7 @@ export type Call = {
   uses?: ExperienceUse[];
   recallChecked?: boolean;
   requestSource?: 'rules';
-  tool: 'query_metrics' | 'query_breakdown' | 'review_action' | 'read_skill_file' | 'ask_user' | 'read_business_context' | 'propose_memory' | 'query_workbook';
+  tool: string;
   label: string;
   status: 'ok' | 'missing' | 'error';
   input: Record<string, unknown>;
@@ -70,6 +135,7 @@ export type Report = {
   insight: Insight;
   calls: Call[];
   semantics?: SemanticSnapshot;
+  proposedAction?: ActionPlan;
 };
 
 export function selectDimension(context: Context, summary: Summary): Dimension {
@@ -115,7 +181,7 @@ export function describeInsight(summary: Summary, dimension: Dimension, rows: De
 }
 
 export function dashboardInsight(dataset: Dataset, context: Context, summary: Summary) {
-  if (dataset.source.kind === 'demo' && dataset.source.scene === 'failure') {
+  if (!cleanEdition && dataset.source.kind === 'demo' && dataset.source.scene === 'failure') {
     return { title: '明细查询会演示超时', body: '本期汇总可以正常查看。进入分析后，可以重试失败的明细查询。' };
   }
   const dimension = selectDimension({ ...context, metric: 'revenue' }, summary);
@@ -125,20 +191,20 @@ export function dashboardInsight(dataset: Dataset, context: Context, summary: Su
 export function analyze(dataset: Dataset, context: Context, retry?: Report, semantics?: SemanticSnapshot): Report {
   const summary = retry?.summary ?? queryMetrics(dataset, context);
   const dimension = retry?.dimension ?? semantics?.firstDimension ?? selectDimension(context, summary);
-  const simulateFailure = dataset.source.kind === 'demo' && dataset.source.scene === 'failure' && !retry;
-  const rows = simulateFailure ? [] : queryBreakdown(dataset, context, summary, dimension);
-  const detailStatus = simulateFailure ? 'error' : !rows.length || !isComparable(summary) ? 'missing' : 'ok';
+  const failure = dataset.source.kind === 'demo' && dataset.source.scene === 'failure' && !retry ? samples?.breakdownFailure : undefined;
+  const rows = failure ? [] : queryBreakdown(dataset, context, summary, dimension);
+  const detailStatus = failure ? 'error' : !rows.length || !isComparable(summary) ? 'missing' : 'ok';
   const detail: Call = {
     tool: 'query_breakdown', label: '明细查询', status: detailStatus, requestSource: 'rules', requested: { dimension: retry?.dimension ?? selectDimension(context, summary), measure: 'orders' }, input: { ...context, dimension, measure: 'orders' },
     recallChecked: !retry,
     experience: !retry && semantics?.entries.find(({ entry }) => entry.kind === 'diagnosis' && entry.dimension === dimension)?.entry || undefined,
-    output: simulateFailure ? { code: 'DEMO_QUERY_TIMEOUT', message: '查询超时，请重试。' } : { rows, available: rows.length > 0, coverage: summary.coverage },
+    output: failure ?? { rows, available: rows.length > 0, coverage: summary.coverage },
   };
   const semanticCall: Call[] = semantics?.id ? [{ tool: 'read_business_context', label: '读取业务信息', status: 'ok',
     input: { storeId: context.storeId, datasetId: context.datasetId, current: context.current, previous: context.previous, filters: context.filters, semanticContextId: semantics.id },
     output: { metricVersion: semantics.metricVersion, available: semantics.available, entries: semantics.entries, firstDimension: semantics.firstDimension } }] : [];
   const calls: Call[] = retry?.calls ?? [...semanticCall, { tool: 'query_metrics', label: '周期指标查询', status: isComparable(summary) ? 'ok' : 'missing', input: context, output: summary }];
-  const insight = simulateFailure ? { title: '周期指标已查到', body: '明细查询超时，可以重试。' } : describeInsight(summary, dimension, rows);
+  const insight = failure ? { title: '周期指标已查到', body: '明细查询超时，可以重试。' } : describeInsight(summary, dimension, rows);
   return { context, summary, dimension, detailStatus, insight, calls: [...calls, detail], semantics: retry?.semantics ?? semantics };
 }
 
@@ -147,6 +213,7 @@ export type ActionStatus = keyof typeof actionStatuses;
 export type Confirmation = 'stockout' | 'stock-ok';
 
 function baseAction(report: Report, confirmation?: Confirmation): ActionPlan {
+  if (report.proposedAction && report.detailStatus === 'ok' && isComparable(report.summary) && confirmation !== 'stock-ok') return report.proposedAction;
   if (!isComparable(report.summary)) {
     return { type: '先核查', title: '补齐可比日期的订单', detail: '核对收银系统的导出日期，补齐待确认的日期后重新比较。', when: '重新导入并确认覆盖后', watch: '营业额和订单量' };
   }
@@ -174,13 +241,13 @@ function baseAction(report: Report, confirmation?: Confirmation): ActionPlan {
 
 export function actionDecision(report: Report, reason?: Confirmation, matched: RecallCandidate[] = []): ActionDecision {
   const defaultAction = baseAction(report, reason);
-  const eligible = Boolean(reason && report.detailStatus === 'ok' && defaultAction.title !== baseAction(report).title);
+  const eligible = report.detailStatus === 'ok' && Boolean(report.proposedAction || reason && defaultAction.title !== baseAction(report).title);
   const selected = eligible ? matched.find(({ status, entry }) => status === 'matched'
-    && (!entry.positive || reason === 'stockout')
+    && (!entry.positive || reason === 'stockout' || !reason && Boolean(report.proposedAction))
     && (entry.positive || !entry.actionKey || entry.actionKey === defaultAction.title)) : undefined;
   let actual = defaultAction;
   if (selected?.entry.positive) {
-    actual = { ...defaultAction, title: selected.entry.alias!, detail: selected.entry.description };
+    actual = { ...defaultAction, title: selected.entry.alias!, detail: selected.entry.description.split(' 回看从 ')[0] };
   } else if (selected) {
     actual = { ...defaultAction, type: '先核查', title: '核对上次行动未达预期的条件',
       detail: `先核对「${selected.entry.alias}」的执行条件。 ${selected.entry.description}`, when: '核对执行和额外成本后' };
@@ -197,53 +264,3 @@ export function actionFor(report: Report, confirmation?: Confirmation): ActionPl
   return actionDecision(report, confirmation, (report.semantics?.entries ?? []).filter(({ entry }) => entry.kind === 'action')
     .map(({ entry }) => ({ entry, status: 'matched', reason: '' }))).actual;
 }
-
-export function demoReviewDataset(context: Context) {
-  const scene = context.datasetId.slice('demo-'.length) as Scene;
-  const original = demoDataset(scene);
-  const dates = { start: shiftDate(range.end, 1), end: shiftDate(range.end, 7) };
-  const orders = datesIn(dates).flatMap((date, day) => Array.from({ length: [67, 78, 73, 65, 72, 75, 69][day] }, (_, row): Order => ({
-    id: `review-${date}-${row}`, date, minute: row < [20, 23, 22, 19, 24, 23, 21][day] ? 930 : 570,
-    revenueCents: 3450, channel: (row + day) % 3 === 0 ? '外卖' : '门店', type: row % 4 === 0 ? 'bundle' : 'single',
-  })));
-  const dataset: Dataset = { ...original, id: `${original.id}-follow-up`, range: dates, completeDates: datesIn(dates), orders };
-  return dataset;
-}
-
-export function reviewAction(report: Report): { text: string; call: Call } {
-  const sampleRange = { start: shiftDate(range.end, 1), end: shiftDate(range.end, 3) };
-  const baseline = { start: shiftDate(sampleRange.start, -7), end: shiftDate(sampleRange.end, -7) };
-  const scene = report.context.datasetId.slice('demo-'.length) as Scene;
-  const original = demoDataset(scene);
-  const followUpOrders = [67, 78, 73].flatMap((count, day) => Array.from({ length: count }, (_, row): Order => {
-    const date = shiftDate(sampleRange.start, day);
-    const afternoon = [20, 23, 22][day];
-    return { id: `review-${date}-${row}`, date, minute: row < afternoon ? 930 : 570, revenueCents: 3450,
-      channel: (row + day) % 3 === 0 ? '外卖' : '门店', type: (row + day) % count < [17, 20, 17][day] ? 'bundle' : 'single' };
-  }));
-  const dataset = { ...original, orders: [...original.orders, ...followUpOrders], completeDates: [...original.completeDates, ...datesIn(sampleRange)] };
-  const filters = { ...report.context.filters };
-  if (report.dimension === 'channel' && !filters.channel && report.insight.series) {
-    filters.channel = report.insight.series.label.replace(/订单量$/, '');
-  }
-  if (report.dimension === 'time_slot' && !filters.timeSlot && !filters.timeRange) {
-    filters.timeSlot = (Object.keys(timeSlots) as TimeSlot[]).find((key) => report.insight.series?.label === `${slotLabel(key, report.context.rules)}订单量`)
-      ?? (report.context.rules?.ownerConfigured ? '' : 'afternoon');
-  }
-  const context = { ...report.context, current: sampleRange, previous: baseline, filters };
-  const summary = queryMetrics(dataset, context);
-  const productMix = report.dimension === 'product_mix';
-  const combos = productMix ? queryBreakdown(dataset, context, summary, 'product_mix')[0] : undefined;
-  const scope = filters.timeSlot ? slotLabel(filters.timeSlot, context.rules) : filters.timeRange ? formatMinuteRange(filters.timeRange) : filters.channel;
-  const metric = productMix ? '组合订单占比' : `${scope}订单量`;
-  const unit = productMix ? '%' : ' 单';
-  const current = productMix ? combos?.currentShare ?? null : summary.current.orders;
-  const previous = productMix ? combos?.previousShare ?? null : summary.previous.orders;
-  const value = (amount: number | null) => amount === null ? '缺失' : `${Number(amount.toFixed(1))}${unit}`;
-  return {
-    text: `模拟回看 ${formatRange(sampleRange, true)}。${metric}为 ${value(current)}，对应基线为 ${value(previous)}。行动效果待继续观察。`,
-    call: { tool: 'review_action', label: '行动后指标查询', status: current === null || previous === null ? 'missing' : 'ok', input: { ...context, watch: metric },
-      output: { metric, current, previous, unit: unit.trim(), sample: '模拟后续数据' } },
-  };
-}
-

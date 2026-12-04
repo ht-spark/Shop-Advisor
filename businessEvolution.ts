@@ -4,7 +4,10 @@ import { actionDecision, demoDataset, demoReviewDataset, type Call, type Confirm
 import { datasetOptions, dateCount, datesIn, dimensions, isComparable, isDate, metricKeys, metrics, percentChange, queryBreakdown, queryMetrics, slotBounds, sourceLabel, type Context, type Dataset, type DateRange } from './src/orders';
 import { dayApplies, experienceKinds, experienceStatus, minuteOf, normalizationVersion, normalizeTerm, profileRules, type DatasetBinding, type EntryInput, type SemanticEntry, type SemanticSnapshot, type SemanticStore } from './src/semantics';
 import type { ActionRecord, ActionReview, DraftSave, ExperienceChange, ExperienceDraft, ExperienceUse, Feedback, FeedbackContent, FeedbackRequest, RecallCandidate, ReviewInput, ReviewPlan, RoundEvolution, RoundRecord } from './src/evolution';
+import { createProgress, progressSchema } from './businessProgress';
 import { SemanticError } from './businessSemantics';
+
+export { progressSchema };
 
 export const evolutionSchema = `
   CREATE TABLE evolution_rounds (id TEXT PRIMARY KEY, task_id TEXT NOT NULL, value TEXT NOT NULL);
@@ -32,7 +35,7 @@ type Dependencies = {
   entries: (id: string) => SemanticEntry[];
   cleanEntry: (input: EntryInput) => EntryInput;
   writeEntry: (entry: SemanticEntry) => SemanticEntry;
-  actionCandidates: (snapshot: SemanticSnapshot, reason: Confirmation) => RecallCandidate[];
+  actionCandidates: (snapshot: SemanticSnapshot, reason?: Confirmation, proposalTitle?: string) => RecallCandidate[];
 };
 type StoredRound = RoundRecord & { title: string };
 type Support = { feedback_id: string; feedback_version: number };
@@ -134,7 +137,8 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
     const context = scoped || report.context;
     const verified = scoped ? reason : undefined;
     const snapshot = report.semantics;
-    const decision = actionDecision({ ...report, context }, verified, snapshot && verified ? deps.actionCandidates({ ...snapshot, context }, verified) : []);
+    const decision = actionDecision({ ...report, context }, verified, snapshot && (verified || report.proposedAction)
+      ? deps.actionCandidates({ ...snapshot, context }, verified, report.proposedAction?.title) : []);
     return { context, decision };
   }
   function createAction(round: StoredRound, reason?: Confirmation) {
@@ -177,9 +181,9 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
   function actionForRound(taskId: string, roundId: string) {
     return lookupRound(roundId)?.taskId === taskId ? actionsFor(roundId).at(-1) : undefined;
   }
-  function roundData(taskId: string, roundId: string): RoundEvolution | undefined {
+  function roundData(taskId: string, roundId: string, storeId?: string): RoundEvolution | undefined {
     const stored = lookupRound(roundId);
-    if (!stored || stored.taskId !== taskId) return;
+    if (!stored || stored.taskId !== taskId || (storeId !== undefined && stored.context.storeId !== storeId) || !deps.getStore(stored.context.storeId)) return;
     const { report, title: _title, ...round } = stored;
     const feedback = many<Feedback>('SELECT value FROM evolution_feedback WHERE round_id = ?', roundId);
     return { round, evidence: report.calls.filter(isEvidence).map((call) => ({ id: call.id!, summary: toolSummary(call) })), feedback,
@@ -209,6 +213,8 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
       if (!review || action.status !== 'done' || review.version !== content.reviewVersion) return fail('请使用该行动当前的回看结果。', 409);
       if (content.verdict !== 'insufficient' && content.verdict !== review.evaluation) fail('反馈判定与回看目标不一致，请核对数据或选择数据不足。');
       return { content: { ...content, note: note(content.note) }, evidence: [
+        ...(action.progressId ? ['原分析 · ' + round.title + ' · ' + round.finding.title + '。' + round.finding.body,
+          ...round.report.calls.filter(isEvidence).slice(-3).map(toolSummary)] : []),
         `执行 ${action.executedOn} · ${action.plan.title}`,
         `回看 ${review.metricVersion} · ${JSON.stringify({ baseline: review.baseline, observation: review.observation, target: review.target, side: review.side }).slice(0, 1700)}`,
         ...(note(content.note) ? [`店主反馈 · ${note(content.note)}`] : []),
@@ -267,19 +273,14 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
         .run(item.id, item.roundId, item.targetId, item.content.kind, JSON.stringify(item));
       db.prepare('INSERT INTO evolution_feedback_versions VALUES (?, ?, ?)').run(item.id, item.version, JSON.stringify(item));
       if (current) invalidate(current);
-      if (item.content.kind === 'diagnosis' && (item.content.verdict === 'accurate' || item.content.verdict === 'corrected') && item.content.owner.event) {
-        const event = item.content.owner.event;
-        const entry = deps.writeEntry({ ...deps.cleanEntry({ kind: 'event', title: item.content.owner.fact.slice(0, 120), target: item.content.owner.fact.slice(0, 300),
-          description: item.content.owner.basis, start: event.period.start, end: event.period.end, startTime: event.startTime, endTime: event.endTime,
-          channel: event.channel, status: 'enabled', verified: true }), id: randomUUID(), storeId: store.id, version: 1, updatedAt: now(), origin: 'task', source: provenance(item) });
-        linkSupport(entry, [{ feedback_id: item.id, feedback_version: item.version }]);
-      }
       return item;
     });
   }
   function provenance(feedback: Feedback) {
     const round = requireRound(feedback.taskId, feedback.roundId);
+    const action = feedback.content.kind === 'action' ? actionTarget(round.roundId, feedback.targetId) : undefined;
     return { taskId: feedback.taskId, roundId: feedback.roundId, datasetId: round.context.datasetId, title: round.title,
+      progressId: action?.progressId, actionId: action?.id,
       evidence: feedback.evidence, feedbackId: feedback.id, feedbackVersion: feedback.version };
   }
   function draftSeed(id: string, version: number) {
@@ -305,12 +306,12 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
     } else if (content.kind === 'action' && (content.verdict === 'met' || content.verdict === 'unmet')) {
       const action = actionTarget(round.roundId, feedback.targetId);
       const review = action.review;
-      if (!action.decision.reason || action.status !== 'done' || !review || review.version !== content.reviewVersion || review.evaluation !== content.verdict) return fail('行动经验需要已核实的原因和当前可比回看证据。');
+      if ((!action.decision.reason && !action.progressId) || action.status !== 'done' || !review || review.version !== content.reviewVersion || review.evaluation !== content.verdict) return fail('行动经验需要确认执行和当前可比回看证据。');
       const { baseline, observation, target, side } = review;
       // A timed action only applies to the window in which it was actually tried.
       const actionSlot = action.context.filters.timeSlot;
       const actionTime = action.context.filters.timeRange ?? (actionSlot && actionSlot !== 'other' ? action.context.rules?.slots[actionSlot] ?? slotBounds[actionSlot] : undefined);
-      seed = { ...common, ...(actionTime ? { startTime: clock(actionTime.start), endTime: clock(actionTime.end) } : {}), kind: 'action', target: action.decision.reason === 'stockout' ? '提前售罄' : '库存正常',
+      seed = { ...common, channel: action.context.filters.channel || undefined, ...(actionTime ? { startTime: clock(actionTime.start), endTime: clock(actionTime.end) } : {}), kind: 'action', target: action.decision.reason === 'stockout' ? '提前售罄' : action.decision.reason === 'stock-ok' ? '库存正常' : '同类方案已确认有效',
         positive: content.verdict === 'met', alias: action.plan.title, actionKey: action.plan.title,
         constraints: snapshot?.entries.filter(({ entry }) => entry.kind === 'constraint').map(({ entry }) => entry.title),
         title: `${action.plan.title} · ${content.verdict === 'met' ? '达预期' : '未达预期'}`,
@@ -379,6 +380,7 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
   const conditions = (item: EntryInput) => JSON.stringify([item.kind, item.metric, normalizeTerm(item.target ?? ''), item.direction,
     normalizeTerm(item.channel ?? ''), item.start, item.end, item.startTime, item.endTime, normalizeTerm(item.exception ?? ''), item.constraints?.map(normalizeTerm).sort() ?? []]);
   const methodKey = (item: EntryInput) => JSON.stringify([item.dimension, normalizeTerm(item.alias ?? ''), !!item.positive]);
+  const actionMethod = (item: EntryInput) => normalizeTerm(item.description.split(' 回看从 ')[0]);
   function saveDraft(body: DraftSave) {
     return request(body.requestId, body, () => {
       const draft = lookupDraft(body.draftId);
@@ -396,15 +398,17 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
       if (input.status === 'pending') return writeDraft({ ...draft, version, entry: edited });
       if (input.status !== 'enabled') fail('请保存草稿或确认启用。');
       const items = deps.entries(body.storeId).filter((entry) => entry.kind === input.kind && ['enabled', 'disabled'].includes(experienceStatus(entry)));
-      const same = items.find((entry) => conditions(entry) === conditions(input) && methodKey(entry) === methodKey(input));
-      const conflict = items.find((entry) => entry.status === 'enabled' && conditions(entry) === conditions(input) && methodKey(entry) !== methodKey(input));
+      const equivalent = (entry: EntryInput) => methodKey(entry) === methodKey(input)
+        && (!draft.entry.source?.progressId || actionMethod(entry) === actionMethod(input));
+      const same = items.find((entry) => conditions(entry) === conditions(input) && equivalent(entry));
+      const conflict = items.find((entry) => entry.status === 'enabled' && conditions(entry) === conditions(input) && !equivalent(entry));
       const explicit = body.merge ?? body.replace;
       const target = explicit ? items.find((entry) => entry.id === explicit.id && entry.version === explicit.version) : undefined;
       if (explicit && !target) return fail('待更新经验已变更，请核对其当前版本。', 409);
       if (body.merge && target?.id !== same?.id) return fail('只能为相同条件与做法补充证据。', 409);
       if (same && !target) throw new SemanticError(`已有相同经验「${same.title}」，可为它补充证据。`, 409, same);
       if (conflict && conflict.id !== target?.id) throw new SemanticError(`「${conflict.title}」在相同条件下有不同做法。请修订范围、停用旧条目或确认用新版替换。`, 409, conflict);
-      const support = target && conditions(target) === conditions(input) && methodKey(target) === methodKey(input)
+      const support = target && conditions(target) === conditions(input) && equivalent(target)
         ? supportFor(target).filter(validSupport) : [];
       const entry = deps.writeEntry({ ...(body.merge ? deps.cleanEntry(target!) : input), status: 'enabled', id: target?.id ?? randomUUID(),
         storeId: body.storeId, version: (target?.version ?? 0) + 1, updatedAt: now(), source: provenance(feedback), origin: 'task' });
@@ -428,6 +432,7 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
       const executedOn = body.status === 'done' ? body.executedOn : undefined;
       if (action.status === body.status && action.executedOn === executedOn) return action;
       if (action.version !== body.version) stale('行动记录已更新，请核对后再修改。', action);
+      if (action.progressId) fail('请在进度监控管理该执行记录。', 409);
       if (action.review) withdrawActionFeedback(body.roundId, action.id);
       return updateAction({ ...action, status: body.status, executedOn, version: action.version + 1, review: undefined });
     });
@@ -465,6 +470,7 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
     return deps.transaction(() => {
       requireRound(body.taskId, body.roundId);
       const action = actionTarget(body.roundId, body.id);
+      if (action.progressId) fail('请在进度监控管理该回看计划。', 409);
       const plan = reviewPlan(body.input);
       if (exact(plan, action.reviewPlan)) return action;
       if (action.version !== body.version) stale('行动记录已更新，请核对当前回看计划。', action);
@@ -474,16 +480,16 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
     });
   }
 
-  function reviewActionRecord(body: { taskId: string; roundId: string; id: string; version: number; input: ReviewInput }) {
+  function reviewActionRecord(body: { taskId: string; roundId: string; id: string; version: number; input: ReviewInput }, tracking?: { missingSide?: boolean }) {
     return deps.transaction(() => {
       const round = requireRound(body.taskId, body.roundId);
       const action = actionTarget(body.roundId, body.id);
+      if (action.progressId && !tracking) fail('请在进度监控查看该行动。', 409);
       if (action.status !== 'done' || !action.executedOn) fail('请先记录实际执行日期。');
       const executedOn = action.executedOn!;
       const input = body.input;
       const plan = reviewPlan(input);
-      if (action.reviewPlan && !exact(plan, action.reviewPlan)) fail('本行动已有约定的回看计划。修改后请先保存计划，再进行回看。');
-      const target = plan.target;
+      if (!tracking && action.reviewPlan && !exact(plan, action.reviewPlan)) fail('本行动已有约定的回看计划。修改后请先保存计划，再进行回看。');
       const side = (input.side ?? []).map((item) => {
         if (!Number.isFinite(item.actual) || (item.baseline !== undefined && !Number.isFinite(item.baseline))) fail('请核对副指标实测值和基线。');
         return { name: note(item.name, 80), baseline: item.baseline, target: item.target, actual: item.actual, operator: item.operator, source: 'owner' as const };
@@ -513,7 +519,7 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
       if (input.baseline.end >= executedOn || input.observation.start < executedOn) gaps.push('基线须在执行日前结束，观察期从执行日或之后开始。');
       const weekdays = (date: string) => new Date(date + 'T00:00:00Z').getUTCDay();
       if (weekdays(input.baseline.start) !== weekdays(input.observation.start) && dateCount(input.baseline) % 7 !== 0) gaps.push('两期包含的星期不同，营业日可比性不足。');
-      const profiles = deps.entries(store.id).filter((item) => item.status === 'enabled');
+      const profiles = deps.entries(store.id).filter((item) => item.status === 'enabled' && !item.deletedAt);
       const schedule = (day: string) => profiles.filter((item) => item.kind === 'schedule' && dayApplies(item, day)).map((item) => [item.startTime, item.endTime, item.description]);
       const rules = (day: string) => profileRules(profiles, { start: day, end: day });
       const days = [...datesIn(input.baseline), ...datesIn(input.observation)];
@@ -532,7 +538,9 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
       };
       const baseline = measure(datasets[0], input.baseline, '基线');
       const observation = measure(datasets[1], input.observation, '观察期');
+      const target = plan.target ?? (tracking ? baseline.value ?? undefined : undefined);
       if (target === undefined) gaps.push('观察指标还没有目标值。');
+      if (tracking?.missingSide) gaps.push('请补录这个观察期的副指标，才能判定效果。');
       const met = target !== undefined && observation.value !== null && observation.value >= target
         && side.every((item) => item.target === undefined || (item.operator === 'max' ? item.actual <= item.target : item.actual >= item.target));
       const reviewVersion = action.version + 1;
@@ -541,7 +549,7 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
         baseline, observation, gaps, evaluation: gaps.length ? 'insufficient' : met ? 'met' : 'unmet' };
       if (action.review && exact({ ...action.review, id: '', version: 0 }, { ...review, id: '', version: 0 })) return action;
       if (action.version !== body.version) stale('行动记录已更新，请核对后重新回看。', action);
-      if (action.review) withdrawActionFeedback(body.roundId, action.id);
+      if (action.review && !tracking) withdrawActionFeedback(body.roundId, action.id);
       return updateAction({ ...action, version: action.version + 1, review });
     });
   }
@@ -560,5 +568,17 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
     db.prepare('UPDATE evolution_uses SET value = ? WHERE id = ?').run(JSON.stringify(updated), id);
     return updated;
   }
-  return { registerRound, trackCall, roundData, retryReport, actionForRound, saveFeedback, feedbackHistory, draftSeed, generateDraft, saveDraft, visibleDrafts, manageExperience, preserveSupport, chooseAction, setAction, setReviewPlan, reviewActionRecord, rate, ratings, actionStrategy, memoryUses, lookupDraft };
+  const progress = createProgress(db, { transaction: deps.transaction, getStore: deps.getStore, getBinding: deps.getBinding,
+    requireRound, actionTarget, updateAction, reviewPlan, reviewAction: (body, missingSide) => reviewActionRecord(body, { missingSide }),
+    actionFeedback: (roundId, id) => one<Feedback>("SELECT value FROM evolution_feedback WHERE round_id = ? AND target_id = ? AND kind = 'action'", roundId, id),
+    saveFeedback, draftSeed, generateDraft, saveDraft,
+    insertAction: (roundId, action) => {
+      db.prepare('INSERT INTO evolution_actions VALUES (?, ?, ?, ?)').run(action.id, roundId, actionsFor(roundId).length + 1, JSON.stringify(action));
+      db.prepare('INSERT INTO evolution_action_revisions VALUES (?, ?, ?)').run(action.id, action.version, JSON.stringify(action));
+    },
+    findSame: (entry) => deps.entries(entry.storeId).find((item) => experienceStatus(item) === 'enabled'
+      && conditions(item) === conditions(entry) && methodKey(item) === methodKey(entry)
+      && actionMethod(item) === actionMethod(entry)),
+  });
+  return { progress, registerRound, trackCall, roundData, retryReport, actionForRound, saveFeedback, feedbackHistory, draftSeed, generateDraft, saveDraft, visibleDrafts, manageExperience, preserveSupport, chooseAction, setAction, setReviewPlan, reviewActionRecord, rate, ratings, actionStrategy, memoryUses, lookupDraft };
 }

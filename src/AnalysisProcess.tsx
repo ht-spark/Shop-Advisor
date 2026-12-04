@@ -3,7 +3,7 @@ import { ArrowRight, ChevronDown, CircleCheck, CircleHelp, CircleMinus, CircleX,
 import { latestMatching, showTrace, type AnalysisRound, type TraceCall } from './analysisTrace';
 import type { Call } from './demo';
 import { dimensions, formatMetric, formatMinuteRange, formatRange, incompleteNotice, metricKeys, metrics, slotLabel, type Dimension, type Metric, type Summary } from './orders';
-import type { SemanticSelection } from './SemanticsWorkspace';
+import { formatIntersections, type SemanticSelection } from './SemanticsWorkspace';
 import { ExperienceUses, RoundEvolutionDetails } from './AnalysisEvolution';
 import type { Dataset } from './orders';
 import type { ActionRecord, ExperienceDraft } from './evolution';
@@ -132,6 +132,16 @@ export const AnalysisProcess = memo(function AnalysisProcess({ round, taskId, cl
         {reply && <p>店主回答 {reply}</p>}
         {clarify && <button type="button" className="text-button process-link" ref={clarifyRef} onClick={clarify}>补充信息 <ArrowRight size={14} aria-hidden="true" /></button>}
         {answered && clarification && <p>上一问的回答 {answered.answer}</p>}
+      </li>}
+      {Boolean(round.memories?.length) && <li>
+        <h3>本轮参考的记忆</h3>
+        {round.memories?.map(({ entry, purpose, intersections }) => <details className="semantic-source" key={`${entry.id}@${entry.version}`}>
+          <summary>{entry.title} · v{entry.version} · {purpose === 'verify' ? '待核实' : '分析偏好'}</summary>
+          <p>{entry.description}{intersections && ` · ${formatIntersections(intersections)}`}</p>
+          {entry.source && <p>来源 {entry.source.title} · {entry.source.evidence[0]}</p>}
+          <button type="button" className="text-button" onClick={() => openSemantics({ tab: 'memory', entry: entry.id, entryVersion: entry.version,
+            storeId: context.storeId, scope: context.sourceKind === 'demo' ? 'demo' : 'business', edit: true })}>查看当时版本和来源</button>
+        </details>)}
       </li>}
       {(calls.length > 0 || round.insight) && <li>
         <h3>查数与诊断</h3>

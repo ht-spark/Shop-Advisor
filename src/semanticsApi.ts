@@ -1,8 +1,9 @@
+import type { ActionProgress, ProgressIdentity, ProgressRevision, ProgressSettings, ProgressStart } from './actionProgress';
 import type { ActionRecord, DraftSave, ExperienceChange, ExperienceDraft, ExperienceUse, Feedback, FeedbackRequest, ReviewInput, ReviewPlan, RoundEvolution } from './evolution';
 import type { Call, Confirmation, Report } from './demo';
 import { getAssistantClientId, getClientId } from './piApi';
 import type { Context, Dataset } from './orders';
-import { normalizationVersion, type AnalysisStores, type DataScope, type DatasetBinding, type EntryInput, type EntrySource, type SemanticEntry, type SemanticSnapshot, type SemanticStore, type SemanticWorkspace } from './semantics';
+import { normalizationVersion, type AnalysisStores, type DataScope, type DatasetBinding, type EntryInput, type MemoryOverview, type SemanticEntry, type SemanticSnapshot, type SemanticStore, type SemanticWorkspace } from './semantics';
 import type { FillConfirm, FillDraft, FillEdit, FillIdentity, FillReceipt, FillState, StoreFillEdit } from './assistantProtocol';
 
 export class SemanticRequestError extends Error {
@@ -22,7 +23,8 @@ async function request<T>(action: string, body: object, signal?: AbortSignal): P
 }
 
 export const scopeFor = (dataset: Dataset): DataScope => dataset.source.kind === 'demo' ? 'demo' : 'business';
-export const getWorkspace = (scope: DataScope, datasetId?: string, storeId?: string) => request<SemanticWorkspace>('workspace', { scope, datasetId, storeId });
+export const getWorkspace = (scope: DataScope, datasetId?: string, storeId?: string, view: 'background' | 'memory' | 'experience' = 'background') =>
+  request<SemanticWorkspace>('workspace', { scope, datasetId, storeId, view });
 export const getAnalysisStores = () => request<AnalysisStores>('analysis-stores', {});
 export const getFillState = (sessionId: string) => request<FillState>('assistant-state', { sessionId });
 export const deleteAssistantSession = (sessionId: string) => request<null>('assistant-delete-session', { sessionId });
@@ -43,14 +45,18 @@ export const saveSemanticEntry = (storeId: string, input: EntryInput, entry?: Se
 export const entryHistory = (storeId: string, id: string) => request<SemanticEntry[]>('history', { storeId, id });
 export const resolveSemantics = (taskId: string, dataset: Dataset, context: Context, expression = '', explicit = true, reuse?: string, signal?: AbortSignal) =>
   request<SemanticSnapshot>('resolve', { taskId, dataset, context, expression, explicit, reuse }, signal);
-export const proposeMemory = (input: EntryInput, source: EntrySource & { contextId: string }) => request<SemanticEntry>('propose', { input, source });
-
+export const getMemoryOverview = (scope: DataScope, storeId: string) => request<MemoryOverview>('memory-overview', { scope, storeId });
+export const organizeStoreMemory = (scope: DataScope, storeId: string, modelId?: string) => request<MemoryOverview>('memory-organize', { scope, storeId, modelId });
+export const changeMemoryStatus = ({ storeId, id, version }: SemanticEntry, operation: 'delete' | 'restore') =>
+  request<SemanticEntry>('memory-status', { storeId, id, version, operation });
+export const changeBackgroundStatus = ({ storeId, id, version }: SemanticEntry, operation: 'delete' | 'restore') =>
+  request<SemanticEntry>('background-status', { storeId, id, version, operation });
 export const matchAction = (taskId: string, contextId: string, confirmation: Confirmation) =>
   request<SemanticSnapshot>('action', { taskId, contextId, confirmation });
 
-export const analyzeRound = (taskId: string, roundId: string, title: string, dataset: Dataset, context: Context, expression: string, retryRoundId: string | undefined, signal: AbortSignal) =>
-  request<{ snapshot: SemanticSnapshot; report?: Report; newCalls?: Call[] }>('analyze-round', { taskId, roundId, title, dataset, context, expression, retryRoundId }, signal);
-export const getRoundEvolution = (taskId: string, roundId: string) => request<RoundEvolution | null>('evolution-round', { taskId, roundId });
+export const analyzeRound = (taskId: string, roundId: string, title: string, dataset: Dataset, context: Context, expression: string, retryRoundId: string | undefined, signal: AbortSignal, userMessage?: string, question?: string) =>
+  request<{ snapshot: SemanticSnapshot; report?: Report; newCalls?: Call[] }>('analyze-round', { taskId, roundId, title, dataset, context, expression, retryRoundId, userMessage, question }, signal);
+export const getRoundEvolution = (storeId: string, taskId: string, roundId: string) => request<RoundEvolution | null>('evolution-round', { storeId, taskId, roundId });
 export const saveFeedback = (body: FeedbackRequest) => request<Feedback>('feedback', body);
 export const getFeedbackHistory = (storeId: string, id: string) => request<Feedback[]>('feedback-history', { storeId, id });
 export const generateExperience = (feedback: Feedback, modelId?: string, manual = false) =>
@@ -72,3 +78,14 @@ export const getExperienceRating = (ids: string[]) => request<Record<string, boo
 
 export const planActionReview = (taskId: string, roundId: string, action: ActionRecord, input: ReviewPlan) =>
   request<ActionRecord>('plan-review', { taskId, roundId, id: action.id, version: action.version, input });
+
+export const getActionProgress = (storeId: string, signal?: AbortSignal) => request<ActionProgress[]>('progress-list', { storeId }, signal);
+export const startActionProgress = (body: ProgressStart) => request<ActionProgress>('progress-start', body);
+export const configureActionProgress = (body: ProgressSettings) => request<ActionProgress>('progress-settings', body);
+export const reviseActionProgress = (body: ProgressRevision) => request<ActionProgress>('progress-revise', body);
+export const reviewActionProgress = (body: ProgressIdentity) => request<ActionProgress>('progress-review', body);
+export const confirmActionProgress = (body: ProgressIdentity & { note?: string; reviewId: string }) => request<ActionProgress>('progress-confirm', body);
+export const withdrawActionProgress = (body: ProgressIdentity) => request<ActionProgress>('progress-withdraw', body);
+export const finishActionProgress = (body: Pick<ProgressIdentity, 'id' | 'storeId'>) => request<ActionProgress>('progress-finish', body);
+export const deleteActionProgress = (body: Pick<ProgressIdentity, 'id' | 'storeId'>) => request<null>('progress-delete', body);
+export const syncProgressDataset = (dataset: Dataset) => request<null>('progress-dataset', { dataset });

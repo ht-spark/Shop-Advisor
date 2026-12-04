@@ -11,7 +11,9 @@ import { promisify } from 'node:util';
 const run = promisify(execFile);
 const root = fileURLToPath(new URL('..', import.meta.url));
 const out = join(root, 'release');
-const productName = '小店参谋';
+const clean = process.argv.includes('--clean');
+const productName = clean ? '小店参谋（空白版）' : '小店参谋';
+const frontend = join(root, clean ? 'dist-clean' : 'dist');
 const electronVersion = '45.5.0';
 
 async function createIcon(work) {
@@ -45,20 +47,22 @@ try {
   await mkdir(desktop, { recursive: true });
   await Promise.all([
     writeFile(join(source, 'package.json'), JSON.stringify({
-      name, version, productName, type: 'module', main: 'desktop/main.mjs', dependencies: runtimeDependencies,
+      name: clean ? 'shop-advisor-workspace' : name, version, productName, type: 'module', main: 'desktop/main.mjs', dependencies: runtimeDependencies,
     })),
     symlink(join(root, 'node_modules'), join(source, 'node_modules'), 'dir'),
-    cp(join(root, 'dist'), join(source, 'dist'), { recursive: true }),
-    copyFile(join(root, 'desktop', 'main.mjs'), join(desktop, 'main.mjs')),
+    cp(frontend, join(source, 'dist'), { recursive: true }),
     copyFile(join(root, 'nativeModelExtension.mjs'), join(desktop, 'nativeModelExtension.mjs')),
     build({
-      entryPoints: [join(root, 'piServer.ts')],
-      outfile: join(desktop, 'pi-handler.mjs'),
+      entryPoints: { main: join(root, 'desktop', 'main.mjs'), 'pi-handler': join(root, 'piServer.ts') },
+      outdir: desktop,
+      outExtension: { '.js': '.mjs' },
       bundle: true,
       platform: 'node',
       target: 'node22',
       format: 'esm',
-      external: Object.keys(runtimeDependencies),
+      minifySyntax: clean,
+      define: { __SHOP_ADVISOR_CLEAN__: JSON.stringify(clean) },
+      external: ['electron', './pi-handler.mjs', ...Object.keys(runtimeDependencies)],
     }),
   ]);
   const [folder] = await packager({
@@ -66,7 +70,7 @@ try {
     out,
     name: productName,
     executableName: 'ShopAdvisor',
-    appBundleId: 'com.shopadvisor.desktop',
+    appBundleId: clean ? 'com.shopadvisor.workspace' : 'com.shopadvisor.desktop',
     platform: 'darwin',
     arch: process.arch,
     electronVersion,
@@ -79,7 +83,7 @@ try {
       await Promise.all([
         copyFile(join(buildPath, 'LICENSE'), join(resources, 'LICENSE.electron.txt')),
         copyFile(join(buildPath, 'LICENSES.chromium.html'), join(resources, 'LICENSES.chromium.html')),
-        copyFile(join(root, 'dist', 'THIRD-PARTY-NOTICES.txt'), join(resources, 'THIRD-PARTY-NOTICES.txt')),
+        copyFile(join(frontend, 'THIRD-PARTY-NOTICES.txt'), join(resources, 'THIRD-PARTY-NOTICES.txt')),
       ]);
     }],
     osxSign: {

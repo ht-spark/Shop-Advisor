@@ -4,9 +4,9 @@ import { once } from 'node:events';
 import { readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { extname, join, resolve, sep } from 'node:path';
-import { createPiHandler } from './pi-handler.mjs';
 
-const scheme = 'shop-advisor';
+const clean = __SHOP_ADVISOR_CLEAN__;
+const scheme = clean ? 'shop-advisor-workspace' : 'shop-advisor';
 const home = `${scheme}://app/`;
 const assets = join(app.getAppPath(), 'dist');
 const types = {
@@ -22,8 +22,11 @@ protocol.registerSchemesAsPrivileged([
   { scheme, privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } },
 ]);
 
+const userData = app.getPath('userData');
+if (clean) process.env.PI_CODING_AGENT_DIR = join(userData, 'agent');
+const { createPiHandler } = await import('./pi-handler.mjs');
 const token = randomBytes(32).toString('hex');
-const handlePi = createPiHandler(token, undefined, app.getPath('userData'));
+const handlePi = createPiHandler(token, undefined, userData);
 const piServer = createServer((request, response) => {
   void handlePi(request, response, () => {
     response.writeHead(404, { 'Content-Type': 'application/json' });
@@ -96,19 +99,18 @@ function startupError(error) {
 }
 
 function setMenu() {
-  const scenes = { orders: '订单量下滑', ticket: '客单价下滑', channel: '门店渠道下滑', missing: '明细数据不足', failure: '查询失败与重试' };
   Menu.setApplicationMenu(Menu.buildFromTemplate([
     { role: 'appMenu' },
     { role: 'editMenu' },
     { role: 'viewMenu' },
-    { label: '演示场景', submenu: Object.entries(scenes).map(([scene, label]) => ({
+    ...(!clean ? [{ label: '演示场景', submenu: Object.entries({ orders: '订单量下滑', ticket: '客单价下滑', channel: '门店渠道下滑', missing: '明细数据不足', failure: '查询失败与重试' }).map(([scene, label]) => ({
       label,
       click(_item, window) {
         const url = scene === 'orders' ? home : `${home}?scene=${scene}`;
         const next = window instanceof BrowserWindow ? window.loadURL(url) : openWindow(url);
         void next.catch(startupError);
       },
-    })) },
+    })) }] : []),
     { role: 'windowMenu' },
   ]));
 }

@@ -1,4 +1,4 @@
-/* Hallmark · shape: app screen · genre: modern-minimal · theme: ice white, slate blue, lemon · redesign: restyle · v2.0.0 */
+/* Shared page and type defaults. */
 *, *::before, *::after { box-sizing: border-box; }
 html, body { overflow-x: clip; }
 html { scrollbar-color: var(--color-muted) var(--color-paper); scroll-padding-top: calc(100px + var(--space-md)); }
@@ -9,7 +9,7 @@ body {
   font-family: var(--font-body);
   font-size: var(--text-md);
   font-synthesis: none;
-  line-height: 1.55;
+  line-height: 1.6;
   -webkit-font-smoothing: antialiased;
   caret-color: var(--color-focus);
 }
@@ -21,11 +21,12 @@ h1, h2, h3, h4 {
   margin: 0;
   font-family: var(--font-display);
   font-weight: var(--display-weight);
-  line-height: 1.24;
+  line-height: 1.25;
+  letter-spacing: var(--tracking-display);
   overflow-wrap: break-word;
   text-wrap: balance;
 }
-h1 { font-size: var(--text-display); letter-spacing: var(--tracking-display); }
+h1 { font-size: var(--text-display); }
 h2 { font-size: var(--text-section); }
 h3 { font-size: var(--text-title); }
 h4 { font-size: inherit; }
@@ -38,7 +39,7 @@ button { color: inherit; }
 summary { list-style: none; cursor: pointer; }
 summary::-webkit-details-marker { display: none; }
 :is(button, input, select, textarea):disabled { opacity: 0.55; cursor: not-allowed; }
-strong { font-weight: 650; }
+strong { font-weight: var(--display-weight); }
 .visually-hidden {
   position: absolute;
   width: 1px;

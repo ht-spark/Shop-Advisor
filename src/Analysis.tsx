@@ -1,12 +1,14 @@
 import SemanticsWorkspace, { type SemanticSelection } from './SemanticsWorkspace';
-import { AnalysisSemantics, TaskEventEditor } from './AnalysisSemantics';
-import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import { AnalysisSemantics } from './AnalysisSemantics';
+import ActionProgressView, { ExecutionButton } from './ActionProgressView';
+import type { ActionProgress, ProgressVersion } from './actionProgress';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowRight, ArrowUp, CalendarDays, ClipboardList, FileSearch, PanelLeft, Paperclip, RotateCcw, Square, Store, Terminal, TriangleAlert, X } from 'lucide-react';
 import { AnalysisMessage } from './AnalysisMessage';
 import { analysisMessageText } from './analysisCopy';
 import { TaskDialog, TaskSidebar, type TaskOperation } from './AnalysisTasksView';
 import { taskTitle } from './analysisTasks';
-import { ActionExecution, ExperienceUses, FeedbackEditor, evolutionActionUses, useRoundEvolution } from './AnalysisEvolution';
+import { ExperienceUses, FeedbackEditor, evolutionActionUses, useRoundEvolution } from './AnalysisEvolution';
 import type { ActionRecord, RoundEvolution } from './evolution';
 import { chooseAction } from './semanticsApi';
 import { latestMatching } from './analysisTrace';
@@ -23,15 +25,15 @@ import type { SemanticStore } from './semantics';
 import type { AnalysisState } from './useAnalysis';
 import { Delta } from './ui';
 import { attachmentAccept, readPiAttachment, type PiAttachment, type SavedModel, type SkillInfo, type UpdatePi } from './piApi';
+import { cleanEdition } from './buildEdition';
 
 const starterQuestions = ['最近生意怎么变差了？', '近 7 天的客单价变了吗？'];
 const compactLayout = '(max-width: 48rem)';
 const compactDiagnosisLayout = '(max-width: 60rem)';
-const NativeWorkspace = lazy(() => import('./NativeWorkspace'));
 
-function ActionView({ flow, evolution, reload, openSemantics, importOrders }: {
+function ActionView({ flow, evolution, reload, openSemantics, openProgress }: {
   flow: AnalysisState; evolution?: RoundEvolution | null; reload: () => void;
-  openSemantics: (selection: SemanticSelection) => void; importOrders?: (trigger: HTMLElement) => void;
+  openSemantics: (selection: SemanticSelection) => void; openProgress: (id: string, actionId?: string) => void;
 }) {
   const { active } = flow;
   const [busy, setBusy] = useState(false);
@@ -86,9 +88,7 @@ function ActionView({ flow, evolution, reload, openSemantics, importOrders }: {
       {record && evolution ? <div key={record.id}>
         {record.decision.adopted && <p className="semantic-meta">原建议 {record.decision.defaultAction.title}</p>}
         <ExperienceUses items={evolutionActionUses(evolution, record)} open={openSemantics} />
-        <ActionExecution action={record} round={evolution.round} datasets={flow.reviewDatasets} changed={reload} tracked={track} importOrders={importOrders} />
-        <FeedbackEditor evolution={evolution} action={record} modelId={active.engine === 'pi' ? flow.model?.id : undefined} changed={reload}
-          draftSaved={(draft) => flow.trackEvolution(evolution.round.taskId, evolution.round.roundId, undefined, draft)} open={openSemantics} />
+        <ExecutionButton key={record.id} action={record} taskId={evolution.round.taskId} roundId={evolution.round.roundId} open={openProgress} saved={reload} />
       </div> : <>
       <div className="action-controls">
         <p>记录执行状态</p>
@@ -110,15 +110,16 @@ function ActionView({ flow, evolution, reload, openSemantics, importOrders }: {
   );
 }
 
-function Evidence({ flow, context, liveCalls, openSemantics, importOrders, onShowTrace }: {
+function Evidence({ flow, context, liveCalls, evidence, openSemantics, openProgress, onShowTrace }: {
   flow: AnalysisState; context: Context; liveCalls: AnalysisState['liveCalls'];
-  openSemantics: (selection: SemanticSelection) => void; importOrders?: (trigger: HTMLElement) => void;
+  evidence: ReturnType<typeof useRoundEvolution>;
+  openSemantics: (selection: SemanticSelection) => void; openProgress: (id: string, actionId?: string) => void;
   onShowTrace: (roundId: string, callId?: string) => void;
 }) {
   const { active, pending } = flow;
   const report = active?.report;
   const round = flow.task?.rounds?.find(({ id }) => id === active?.roundId);
-  const { evolution, reload, error } = useRoundEvolution(flow.task?.id, round?.registered ? round.id : undefined);
+  const { evolution, reload, error } = evidence;
   const confirmation = evolution?.actions.at(-1)?.decision.reason ?? active?.confirmation;
   const diagnosisFeedback = evolution?.feedback.find(({ content }) => content.kind === 'diagnosis');
   const verifiedFeedback = diagnosisFeedback?.content.kind === 'diagnosis' && ['accurate', 'corrected'].includes(diagnosisFeedback.content.verdict)
@@ -141,9 +142,9 @@ function Evidence({ flow, context, liveCalls, openSemantics, importOrders, onSho
           <section className="report-section report-overview">
             <p className="report-period"><CalendarDays size={15} aria-hidden="true" />{formatRange(report.context.current)}<span>对比 {formatRange(report.context.previous)}</span></p>
             <p className="report-source">{report.context.sourceLabel}{report.context.filters.channel ? ` / ${report.context.filters.channel}` : ''}{report.context.filters.timeRange ? ` / ${formatMinuteRange(report.context.filters.timeRange)}` : report.context.filters.timeSlot ? ` / ${slotLabel(report.context.filters.timeSlot, report.context.rules)}` : ''}</p>
-            {(sourceChanged || round) && (
+            {sourceChanged && (
               <div className="report-context-change">
-                {sourceChanged && <span>日期、数据来源或筛选已更改。</span>}
+                <span>日期、数据来源或筛选已更改。</span>
                 <button type="button" className="text-button" disabled={pending || Boolean(flow.question)} onClick={flow.recheck}>用当前条件重查 <ArrowRight size={15} aria-hidden="true" /></button>
               </div>
             )}
@@ -176,6 +177,9 @@ function Evidence({ flow, context, liveCalls, openSemantics, importOrders, onSho
                 </tr>
               ))}</tbody>
             </table></div>
+            {!sourceChanged && round && <div className="report-tools">
+              <button type="button" className="text-button" disabled={pending || Boolean(flow.question)} onClick={flow.recheck}>用当前条件重查 <ArrowRight size={15} aria-hidden="true" /></button>
+            </div>}
             {report.detailStatus === 'error' && (
               <div className="report-error">
                 <p role="status"><TriangleAlert size={16} aria-hidden="true" />{pending ? '正在重试明细查询' : '时段或商品明细未取得'}</p>
@@ -187,8 +191,8 @@ function Evidence({ flow, context, liveCalls, openSemantics, importOrders, onSho
             <div className="report-section-title"><Terminal size={18} aria-hidden="true" /><h3 id="trace-heading">查数过程</h3></div>
             <ToolTrace calls={active.review ? [...report.calls, active.review.call] : report.calls} />
           </section>}
-          {flow.task && <AnalysisSemantics task={flow.task} report={report} open={openSemantics} onDraft={flow.recordDraft} />}
-          {(!round?.registered || evolution) && <ActionView key={round?.id} flow={flow} evolution={evolution} reload={reload} openSemantics={openSemantics} importOrders={importOrders} />}
+          {flow.task && <AnalysisSemantics task={flow.task} report={report} open={openSemantics} />}
+          {(!round?.registered || evolution) && <ActionView key={round?.id} flow={flow} evolution={evolution} reload={reload} openSemantics={openSemantics} openProgress={openProgress} />}
         </>
       )}
     </>
@@ -196,7 +200,7 @@ function Evidence({ flow, context, liveCalls, openSemantics, importOrders, onSho
 }
 
 export default function Analysis({ flow, dataset, context, stores, storeId, selectStore, storeLoading, storeError, skills, models, selectModel, thinkingLevel, selectThinkingLevel, updatePi, openSettings, headingRef, refreshSemantics, importOrders,
-  semantics, onSemantics, onSemanticsReturn, onMaintenanceStore, returnLabel, semanticsRevision }: {
+  semantics, onSemantics, onSemanticsReturn, progress, onProgress, returnLabel, semanticsRevision }: {
   flow: AnalysisState; dataset: Dataset; context: Context; skills: SkillInfo[];
   stores: SemanticStore[]; storeId?: string; selectStore: (id: string) => void; storeLoading: boolean; storeError: boolean;
   models: SavedModel[]; selectModel: (id: string) => void; updatePi: UpdatePi; openSettings: (trigger?: HTMLElement) => void;
@@ -205,10 +209,11 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
   importOrders?: (trigger: HTMLElement) => void;
   headingRef: (heading: HTMLHeadingElement | null) => void;
   semantics?: SemanticSelection; onSemantics: (selection?: SemanticSelection) => void; onSemanticsReturn: () => void;
-  onMaintenanceStore: (store?: SemanticStore) => void; returnLabel?: string; semanticsRevision: number;
+  progress?: { id?: string; actionId?: string }; onProgress: (value?: { id?: string; actionId?: string }) => void;
+  returnLabel?: string; semanticsRevision: number;
 }) {
-  const [reviewEvent, setReviewEvent] = useState(false);
   const [input, setInput] = useState('');
+  const [trackedFollowUp, setTrackedFollowUp] = useState<{ item: ActionProgress; version: ProgressVersion; messageCount: number }>();
   const [attachments, setAttachments] = useState<PiAttachment[]>([]);
   const [skill, setSkill] = useState('');
   const [attachmentError, setAttachmentError] = useState('');
@@ -216,7 +221,6 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
   const [compact, setCompact] = useState(() => window.matchMedia(compactLayout).matches);
   const [sidebarVisible, setSidebarVisible] = useState(!compact);
   const [operation, setOperation] = useState<TaskOperation | null>(null);
-  const [nativeOpen, setNativeOpen] = useState(false);
   const [diagnosisTaskId, setDiagnosisTaskId] = useState<string>();
   const [dismissedQuestion, setDismissedQuestion] = useState<string | null>(null);
   const targetTask = operation ? flow.tasks.find((item) => item.id === operation.id) : undefined;
@@ -228,6 +232,7 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
   const clarifyButton = useRef<HTMLButtonElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
   const diagnosisTrigger = useRef<HTMLButtonElement>(null);
+  const diagnosisOpener = useRef<HTMLButtonElement>(null);
   const diagnosisHeading = useRef<HTMLHeadingElement>(null);
   const captureTitle = useCallback((heading: HTMLHeadingElement | null) => {
     title.current = heading;
@@ -237,11 +242,19 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
   const name = task && taskTitle(task);
   const workbookNames = task?.workbooks?.map(({ name }) => name).join('、');
   const rounds = task?.rounds;
-  const report = flow.active?.report;
+  const { active } = flow;
+  const report = active?.report;
+  const activeRound = active?.roundId ? rounds?.find(({ id }) => id === active.roundId) : undefined;
+  const evidence = useRoundEvolution(storeId, task?.id, activeRound?.registered ? activeRound.id : undefined);
+  const actionRecord = evidence.evolution?.actions.at(-1);
+  const followUp = trackedFollowUp && trackedFollowUp.item.taskId === task?.id ? trackedFollowUp : undefined;
   const diagnosisCalls = rounds?.length ? [] : liveCalls;
   const hasDiagnosis = Boolean(task && !workbookNames && (report || diagnosisCalls.length));
   const diagnosisOpen = hasDiagnosis && diagnosisTaskId === task?.id;
   const diagnosisLabel = report ? '诊断结果' : '查数过程';
+  const nextAction = !pending && !question && hasDiagnosis && active && report && report.detailStatus !== 'error'
+    ? evidence.evolution?.actions.at(-1)?.plan ?? (active.confirmation ? actionFor(report, active.confirmation) : activeRound?.action ?? actionFor(report))
+    : undefined;
   const waitingRound = question && latestMatching(rounds, (round) => round.clarification?.question === question.question && !round.clarification?.answer);
   const retryCall = !pending && !question && flow.active?.report.detailStatus === 'error'
     ? latestMatching(flow.active.report.calls, (call) => call.tool === 'query_breakdown' && call.status === 'error') : undefined;
@@ -258,7 +271,7 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
       stores.some((item) => item.id !== store.id && item.name === store.name && item.scope === store.scope) ? store.id.slice(0, 8) : undefined].filter(Boolean).join(' · ') || undefined,
   }));
   const storeName = storeOptions.find((item) => item.value === storeId)?.label;
-  const ready = Boolean(storeId && analysisDataset && !storeLoading && !storeError);
+  const ready = Boolean(storeId && analysisDataset && !storeLoading && !storeError && (!cleanEdition || flow.model));
 
   useLayoutEffect(() => { following.current = true; }, [task?.id]);
   useLayoutEffect(() => {
@@ -295,7 +308,8 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
   }
 
   const openSemantics = useCallback((selection: SemanticSelection = {}) => {
-    onSemantics({ storeId, scope: stores.find(({ id }) => id === storeId)?.scope, ...selection });
+    if (selection.storeId && selection.storeId !== storeId) return;
+    onSemantics({ ...selection, storeId, scope: stores.find(({ id }) => id === storeId)?.scope });
     if (compact) setSidebarVisible(false);
   }, [compact, onSemantics, storeId, stores]);
 
@@ -308,16 +322,13 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
 
   function closeDiagnosis() {
     setDiagnosisTaskId(undefined);
-    diagnosisTrigger.current?.focus({ preventScroll: true });
+    window.requestAnimationFrame(() => (diagnosisOpener.current?.isConnected ? diagnosisOpener.current : diagnosisTrigger.current)?.focus({ preventScroll: true }));
   }
 
-  function toggleDiagnosis() {
-    if (diagnosisOpen) {
-      closeDiagnosis();
-    } else {
-      setDiagnosisTaskId(task?.id);
-      window.requestAnimationFrame(() => diagnosisHeading.current?.focus({ preventScroll: true }));
-    }
+  function openDiagnosis(trigger: HTMLButtonElement) {
+    diagnosisOpener.current = trigger;
+    setDiagnosisTaskId(task?.id);
+    window.requestAnimationFrame(() => diagnosisHeading.current?.focus({ preventScroll: true }));
   }
 
   function showDiagnosisTrace(roundId: string, callId?: string) {
@@ -338,6 +349,8 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
 
   function switchTask(id?: string) {
     if (reading) return;
+    onProgress();
+    setTrackedFollowUp(undefined);
     if (semantics) onSemantics();
     if (id === task?.id && id) {
       if (compact) closeSidebar();
@@ -347,10 +360,35 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
     else flow.newTask();
     setDiagnosisTaskId(undefined);
     setDismissedQuestion(null);
-    setReviewEvent(false);
     clearComposer();
     if (compact) setSidebarVisible(false);
     window.requestAnimationFrame(() => (id || compact ? title.current : questionField.current)?.focus({ preventScroll: true }));
+  }
+
+  function openProgress(id?: string, actionId?: string) {
+    if (semantics) onSemantics();
+    onProgress({ id, actionId });
+    if (compact) setSidebarVisible(false);
+  }
+
+  function followProgress(item: ActionProgress, version: ProgressVersion) {
+    const source = flow.tasks.find(({ id }) => id === item.taskId);
+    if (!source || reading) return false;
+    switchTask(item.taskId);
+    setTrackedFollowUp({ item, version, messageCount: source.messages.length });
+    requestAnimationFrame(() => questionField.current?.focus());
+    return true;
+  }
+
+  function progressContext() {
+    if (!followUp) return;
+    const { item, version } = followUp;
+    const latest = version.reviews.at(-1);
+    const review = latest?.review;
+    const result = review ? [review.metric, '基线 ' + review.baseline.value, '目标 ' + review.target, '实测 ' + review.observation.value,
+      ...review.gaps, ...review.side.map((side) => side.name + '（店主补录） ' + side.actual)].join('，') : latest?.gap ?? '暂无回看结果';
+    return ['跟踪方案：' + version.action.plan.title + '。' + version.action.plan.detail.slice(0, 500),
+      '原分析：' + item.finding.slice(0, 250), '最新回看：' + result, '如需调整，请给出具体做法和依据。'].join('\n').slice(0, 1200);
   }
 
   function switchStore(id: string) {
@@ -385,7 +423,7 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
       return;
     }
     following.current = true;
-    flow.send(input.trim() || '请分析这些附件。', flow.model ? attachments : [], flow.model ? selectedSkill : undefined);
+    flow.send(input.trim() || '请分析这些附件。', flow.model ? attachments : [], flow.model ? selectedSkill : undefined, progressContext());
     setInput('');
     setAttachments([]);
     setAttachmentError('');
@@ -405,8 +443,11 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
 
   const composer = (
     <form className="composer" onSubmit={send}>
+      {followUp && <div className="progress-follow-context"><span>继续跟踪 · {followUp.version.action.plan.title}</span>
+        <button type="button" className="text-button" onClick={() => openProgress(followUp.item.id, followUp.version.action.id)}>返回进度 / 保存新版</button>
+        <button type="button" className="text-button" onClick={() => setTrackedFollowUp(undefined)}>退出追问</button></div>}
       <label htmlFor="shop-question" className="visually-hidden">经营问题</label>
-      <textarea id="shop-question" name="question" rows={3} placeholder={task ? '继续这个分析…' : '例如：这周营业额怎么降了？'} value={input} maxLength={180} disabled={Boolean(question)}
+      <textarea id="shop-question" name="question" rows={3} placeholder={task ? '继续这个分析…' : '例如：这周营业额怎么降了？'} value={input} maxLength={1500} disabled={Boolean(question)}
         onChange={(event) => setInput(event.target.value)} onKeyDown={submitComposerOnEnter} autoComplete="off" ref={questionField} />
       <div className="composer-controls">
         <ComposerAttachments files={attachments} onRemove={(index) => setAttachments((current) => current.filter((_, i) => i !== index))} />
@@ -437,11 +478,22 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
     <main id="workspace" className="analysis-workspace" data-sidebar-open={sidebarVisible}>
       <TaskSidebar flow={flow} hidden={!sidebarVisible} reading={reading} close={closeSidebar} create={() => switchTask()} select={switchTask}
         manage={setOperation} newTaskButton={newTaskButton} openSemantics={() => openSemantics()} openExperience={() => openSemantics({ tab: 'experience' })}
-        workspace={semantics && (semantics.tab === 'experience' ? 'experience' : 'semantics')} />
+        openMemory={() => openSemantics({ tab: 'memory' })}
+        openProgress={() => openProgress()} workspace={semantics ? (semantics.tab === 'experience' || semantics.tab === 'memory' ? semantics.tab : 'semantics') : progress ? 'progress' : undefined} />
       {compact && sidebarVisible && <button type="button" className="task-sidebar-backdrop" aria-label="关闭任务侧栏" tabIndex={-1} onClick={closeSidebar} />}
-      <section className="analysis-main" aria-labelledby={semantics ? 'semantic-title' : 'page-title'} inert={compact && sidebarVisible}>
-        {semantics ? <SemanticsWorkspace key={JSON.stringify(semantics)} dataset={analysisDataset ?? dataset} selection={semantics}
-          close={closeSemantics} returnLabel={returnLabel} revision={semanticsRevision} onStore={onMaintenanceStore} changed={refreshSemantics} openExperience={openSemantics} showTask={(id, roundId, relatedId) => {
+      <section className="analysis-main" aria-labelledby={semantics ? 'semantic-title' : progress ? 'progress-title' : 'page-title'} inert={compact && sidebarVisible}>
+        {progress && !semantics ? <ActionProgressView key={storeId} storeId={storeId ?? ''} selected={progress.id} selectedVersion={progress.actionId}
+          storePicker={<OptionPicker label="选择门店" value={storeId ?? ''} options={storeOptions} onChange={switchStore} disabled={reading || storeLoading}
+            summary={storeName ?? (storeLoading ? '读取门店…' : '选择门店')} icon={<Store size={16} aria-hidden="true" />} />}
+          back={() => { onProgress(); requestAnimationFrame(() => title.current?.focus()); }} open={openProgress} follow={followProgress}
+          changed={refreshSemantics} importOrders={importOrders} experience={(id, item) => openSemantics({ tab: 'experience', entry: id, storeId: item.storeId, scope: item.scope, edit: true })}
+          followUp={followUp && followUp.item.id === progress.id ? { roundId: activeRound?.registered && activeRound.messageIndex >= followUp.messageCount ? activeRound.id : undefined,
+            suggestion: flow.model && messages.length > followUp.messageCount && messages.at(-1)?.author === 'assistant' ? messages.at(-1)?.text : undefined } : undefined}
+          sidebar={!sidebarVisible && <button type="button" className="text-button task-sidebar-icon task-sidebar-open" aria-label="展开任务侧栏"
+            aria-controls="analysis-tasks" aria-expanded={sidebarVisible} ref={sidebarToggle} onClick={openSidebar}><PanelLeft size={18} aria-hidden="true" /></button>} />
+          : semantics ? <SemanticsWorkspace key={JSON.stringify(semantics)} dataset={dataset} selection={semantics} modelId={flow.model?.id}
+          activeStore={stores.find(({ id }) => id === storeId)} storeOptions={storeOptions} selectStore={selectStore}
+          close={closeSemantics} returnLabel={returnLabel} revision={semanticsRevision} changed={refreshSemantics} openExperience={openSemantics} showTask={(id, roundId, relatedId) => {
             if (!flow.tasks.some((item) => item.id === id)) return false;
             switchTask(id);
             if (roundId) window.requestAnimationFrame(() => showTrace(roundId, relatedId));
@@ -455,11 +507,8 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
           <h1 id="page-title" tabIndex={-1} ref={captureTitle}>分析与建议</h1>
           {name && <span className="current-task-title" title={name}>{name}</span>}
           <div className="analysis-header-actions">
-            <button className="text-button native-workspace-open" type="button" aria-haspopup="dialog" aria-label="原生工作区" title="原生工作区" disabled={!ready} onClick={() => setNativeOpen(true)}>
-              <Terminal size={17} aria-hidden="true" /><span>原生工作区</span>
-            </button>
             {hasDiagnosis && <button className="text-button diagnosis-toggle" type="button" aria-controls="diagnosis-result" aria-expanded={diagnosisOpen}
-              aria-label={diagnosisLabel} title={diagnosisLabel} ref={diagnosisTrigger} onClick={toggleDiagnosis}>
+              aria-label={diagnosisLabel} title={diagnosisLabel} ref={diagnosisTrigger} onClick={(event) => diagnosisOpen ? closeDiagnosis() : openDiagnosis(event.currentTarget)}>
               <FileSearch size={17} aria-hidden="true" /><span>{diagnosisLabel}</span>
             </button>}
           </div>
@@ -469,9 +518,10 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
             <div className="analysis-start composer-measure">
               <h2>今天想分析什么？</h2>
               {composer}
-              <div className="starter-questions">{starterQuestions.map((question) => (
+              {cleanEdition && !flow.model && <button type="button" className="text-button" onClick={(event) => openSettings(event.currentTarget)}>配置模型后开始分析</button>}
+              {!cleanEdition && <div className="starter-questions">{starterQuestions.map((question) => (
                 <button type="button" className="text-button" key={question} disabled={!ready} onClick={() => flow.send(question)}>{question}<ArrowRight size={14} aria-hidden="true" /></button>
-              ))}</div>
+              ))}</div>}
             </div>
           </div>
         ) : (
@@ -490,12 +540,17 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
                     </Fragment>)}
                     {renderRounds(messages.length)}
                     {liveAnswer && <AnalysisMessage author="assistant" text={liveAnswer} live />}
+                    {nextAction && <section className="analysis-next-action" aria-labelledby="next-action-heading">
+                      <div className="analysis-action-copy"><h2 id="next-action-heading">下一步行动</h2><p>{nextAction.title}</p></div>
+                      {task && activeRound?.registered && actionRecord && <ExecutionButton key={actionRecord.id} action={actionRecord} taskId={task.id} roundId={activeRound.id} open={openProgress} saved={evidence.reload} />}
+                      <button type="button" className="button button-outline" aria-controls="diagnosis-result" aria-expanded={diagnosisOpen}
+                        onClick={(event) => openDiagnosis(event.currentTarget)}>查看完整诊断 <ArrowRight size={14} aria-hidden="true" /></button>
+                    </section>}
                   </div>
                   {question && !pending && !waitingRound && <div className="clarification-waiting">
                     <p role="status">等待补充信息</p>
                     <button type="button" className="button button-outline" ref={clarifyButton} onClick={() => setDismissedQuestion(null)}>补充信息</button>
                   </div>}
-                  {task.memoryNote && task.diagnosis?.report.semantics?.id && <button type="button" className="button button-outline" onClick={() => setReviewEvent(true)}>补充事件详情</button>}
                   {notice && <p className="form-error analysis-notice" role="status">{analysisMessageText(notice)}</p>}
                 </div>
               </div>
@@ -518,25 +573,17 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
                 </button>
               </header>
               <div className="diagnosis-content" key={task.id}>
-                <Evidence flow={flow} context={context} liveCalls={diagnosisCalls} openSemantics={openSemantics} importOrders={importOrders} onShowTrace={showDiagnosisTrace} />
+                <Evidence flow={flow} context={context} liveCalls={diagnosisCalls} evidence={evidence} openSemantics={openSemantics} openProgress={openProgress} onShowTrace={showDiagnosisTrace} />
               </div>
             </aside>}
           </div>
         )}
         </>}
       </section>
-      {nativeOpen && storeId && <Suspense fallback={null}><NativeWorkspace key={storeId} storeId={storeId} modelId={flow.model?.id} thinkingLevel={thinkingLevel} onClose={() => setNativeOpen(false)} /></Suspense>}
-      {!semantics && question && <ClarificationDialog key={question.id} question={question} open={!nativeOpen && !pending && !operation && dismissedQuestion !== question.id}
+      {!progress && !semantics && question && <ClarificationDialog key={question.id} question={question} open={!pending && !operation && dismissedQuestion !== question.id}
         canSubmit={Boolean(ready && (!task?.clarification || flow.model))} error={notice}
         onSubmit={(answer) => { following.current = true; flow.send(answer); }}
         onLater={() => { setDismissedQuestion(question.id); requestAnimationFrame(() => clarifyButton.current?.focus({ preventScroll: true })); }} />}
-      {!semantics && reviewEvent && task?.memoryNote && task.diagnosis && <TaskEventEditor task={task} report={task.diagnosis.report} note={task.memoryNote}
-        close={() => setReviewEvent(false)} saved={(entry) => {
-          setReviewEvent(false);
-          flow.clearMemoryNote(task.id);
-          flow.recordDraft(entry);
-          openSemantics({ tab: 'memory', entry: entry.id, taskId: task.id });
-        }} />}
       {operation && targetTask && <TaskDialog task={targetTask} action={operation.action} running={Boolean(flow.activities[targetTask.id])} cancel={closeTaskDialog} confirm={confirmTaskOperation} />}
     </main>
   );

@@ -45,10 +45,14 @@ export function boardOwner(board: SavedBoard, bindings: Record<string, string>, 
 }
 
 export function storeBoards(library: BoardLibrary, storeId: string, bindings: Record<string, string>, demoStoreId: string) {
+  const preset = library.presetsByStore?.[storeId];
   const legacyPreset = library.presetDatasetId;
   return {
-    boards: library.boards.filter((board) => boardOwner(board, bindings, demoStoreId) === storeId),
-    presetDatasetId: library.presetsByStore?.[storeId] ?? (legacyPreset && bindings[legacyPreset] === storeId ? legacyPreset : undefined),
+    boards: library.boards.filter((board) => boardOwner(board, bindings, demoStoreId) === storeId)
+      .map((board) => board.datasetId && bindings[board.datasetId] && bindings[board.datasetId] !== storeId
+        ? { ...board, datasetId: undefined } : board),
+    presetDatasetId: preset && (!bindings[preset] || bindings[preset] === storeId) ? preset
+      : legacyPreset && bindings[legacyPreset] === storeId ? legacyPreset : undefined,
   };
 }
 

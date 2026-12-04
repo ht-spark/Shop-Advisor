@@ -1,5 +1,5 @@
 import { ArrowUp, Check, LoaderCircle, Square, Upload, X } from 'lucide-react';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type FormEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type FormEvent, type Ref } from 'react';
 import { AnalysisMessage } from './AnalysisMessage';
 import { ComposerAttachments, ComposerUpload, submitComposerOnEnter } from './ComposerAttachments';
 import { ComposerModels } from './ComposerModels';
@@ -8,6 +8,7 @@ import { GeneratedDashboard } from './GeneratedDashboard';
 import { datasetOptions, formatRange, incompleteNotice, makeContext, queryMetrics, slotLabel, type Context, type Dataset, type Period } from './orders';
 import { dashboardAttachmentAccept, readDashboardAttachment, streamDashboard, type DashboardAttachment, type DashboardEvent, type PiHistory } from './piApi';
 import { OptionPicker } from './OptionPicker';
+import { readBoardDraft, writeBoardDraft } from './boardDraft';
 
 const example = '做一张湖蓝看板。用标签切换时段、渠道和按日对比，再加一张订单量面积图。';
 const themeOptions = (Object.keys(boardThemes) as BoardTheme[]).map((value) => ({ value, label: boardThemes[value] }));
@@ -18,22 +19,23 @@ const progress = {
   validating: '正在核对字段并准备预览…',
 } as const;
 
-export function DashboardDesigner({ titleId = 'board-designer-title', boardName, dataset, context, preset, initial, composerModels, rulesFor, close, onImport, onSave, onUnsavedChange }: {
-  titleId?: string;
+export function DashboardDesigner({ titleId = 'board-designer-title', draftKey, boardName, dataset, context, preset, initial, composerModels, rulesFor, close, importButton, onImport, onSave, onUnsavedChange }: {
+  titleId?: string; draftKey: string; importButton: Ref<HTMLButtonElement>;
   boardName: string; dataset: Dataset; context: Context; preset: DashboardPlan; initial?: DashboardPlan; composerModels: ComponentProps<typeof ComposerModels>;
   rulesFor: (period: Period) => Context['rules']; close: () => void; onSave: (plan: DashboardPlan) => string | undefined;
   onUnsavedChange: (dirty: boolean) => void;
   onImport?: (trigger: HTMLElement) => void;
 }) {
   const { model, thinkingLevel } = composerModels;
-  const [history, setHistory] = useState<PiHistory>([]);
+  const [restored] = useState(() => readBoardDraft(draftKey));
+  const [history, setHistory] = useState<PiHistory>(restored?.history ?? []);
   const [pending, setPending] = useState('');
   const [reply, setReply] = useState('');
-  const [draft, setDraft] = useState(initial);
+  const [draft, setDraft] = useState(restored?.plan ?? initial);
   const [stage, setStage] = useState<Extract<DashboardEvent, { type: 'progress' }>['stage']>();
   const [error, setError] = useState('');
-  const [input, setInput] = useState('');
-  const [attachments, setAttachments] = useState<DashboardAttachment[]>([]);
+  const [input, setInput] = useState(restored?.input ?? '');
+  const [attachments, setAttachments] = useState<DashboardAttachment[]>(restored?.attachments ?? []);
   const [attachmentError, setAttachmentError] = useState('');
   const [reading, setReading] = useState(false);
   const readingRef = useRef(false);
@@ -52,8 +54,13 @@ export function DashboardDesigner({ titleId = 'board-designer-title', boardName,
   }, [hasDraft, days, dates, channel, timeSlot, dataset, context, rulesFor]);
   const summary = useMemo(() => draftScope && queryMetrics(dataset, draftScope), [dataset, draftScope]);
 
-  const dirty = Boolean(input.trim() || attachments.length || reading || pending || history.length || draft !== initial);
-  useLayoutEffect(() => { onUnsavedChange(dirty); }, [dirty, onUnsavedChange]);
+  const savedInput = pending ? lastInput.current : input;
+  const changedPlan = draft !== initial ? draft : undefined;
+  const dirty = Boolean(savedInput || attachments.length || pending || history.length || changedPlan);
+  useLayoutEffect(() => {
+    writeBoardDraft(draftKey, dirty ? { input: savedInput, history, plan: changedPlan, attachments } : undefined);
+  }, [draftKey, dirty, savedInput, history, changedPlan, attachments]);
+  useLayoutEffect(() => { onUnsavedChange(dirty || reading); }, [dirty, reading, onUnsavedChange]);
 
   useEffect(() => () => {
     request.current?.abort();
@@ -151,6 +158,24 @@ export function DashboardDesigner({ titleId = 'board-designer-title', boardName,
     void generate(input);
   }
 
+  function discard() {
+    if (!window.confirm('要丢弃当前看板草稿吗？')) return;
+    setInput('');
+    setHistory([]);
+    setAttachments([]);
+    setAttachmentError('');
+    setDraft(initial);
+    setError('');
+    composer.current?.focus();
+  }
+
+  function save() {
+    if (!draft) return;
+    const failure = onSave(draft);
+    if (failure) setError(failure);
+    else writeBoardDraft(draftKey);
+  }
+
   async function addFiles(files: File[]) {
     if (!files.length || readingRef.current || request.current) return;
     if (files.length + attachments.length > 3) { setAttachmentError('最多添加 3 个参考附件。'); return; }
@@ -167,9 +192,10 @@ export function DashboardDesigner({ titleId = 'board-designer-title', boardName,
   return <section className="board-designer" aria-labelledby={titleId}>
     <header className="analysis-header board-designer-header">
       <div className="board-editor-source"><h1 id={titleId} tabIndex={-1}>{boardName}</h1>
-        <p>{context.storeName} · {dataset.source.kind === 'import' ? dataset.source.filename : '演示数据'}</p></div>
+        <p>{context.storeName} · {dataset.source.kind === 'import' ? dataset.source.filename : '演示数据'}{dirty && ' · 草稿保留在当前标签页'}</p></div>
       <div className="board-card-actions">
-        {onImport && <button className="button button-outline" type="button" onClick={(event) => onImport(event.currentTarget)}><Upload size={15} aria-hidden="true" />导入文件</button>}
+        {onImport && <button ref={importButton} className="button button-outline" type="button" onClick={(event) => onImport(event.currentTarget)}><Upload size={15} aria-hidden="true" />导入订单</button>}
+        {dirty && <button className="text-button" type="button" disabled={Boolean(stage) || reading} onClick={discard}>丢弃草稿</button>}
         <button className="text-button" type="button" aria-label="返回智能看板" title="返回智能看板" onClick={close}><X size={18} aria-hidden="true" /></button>
       </div>
     </header>
@@ -186,6 +212,11 @@ export function DashboardDesigner({ titleId = 'board-designer-title', boardName,
         </div>}
         <div className="board-compose-dock composer-measure">
           {error && <p className="form-error board-chat-error" role="status">{error}</p>}
+          {!model && <div className="board-model-notice">
+            <p>{composerModels.models.length ? '从输入框下方选择模型后，即可生成看板。' : '生成看板需要配置模型。'}</p>
+            {!composerModels.models.length && <button type="button" className="text-button"
+              onClick={(event) => composerModels.openSettings(event.currentTarget)}>配置模型</button>}
+          </div>}
           <form className="composer" onSubmit={submit}>
           <label htmlFor="board-prompt" className="visually-hidden">描述看板需求</label>
           <textarea id="board-prompt" ref={composer} value={input} maxLength={1500} rows={3} readOnly={Boolean(stage)}
@@ -213,7 +244,7 @@ export function DashboardDesigner({ titleId = 'board-designer-title', boardName,
           <div><h3>{draft.title}</h3><p className="board-preview-scope"><span>预览</span><span>{formatRange(draftScope.current, true)}</span>
             {draftScope.filters.channel && <span>{draftScope.filters.channel}</span>}
             {draftScope.filters.timeSlot && <span>{slotLabel(draftScope.filters.timeSlot, draftScope.rules)}</span>}</p></div>
-          <button type="button" className="button button-primary" disabled={Boolean(stage)} onClick={() => setError(onSave(draft) ?? '')}>
+          <button type="button" className="button button-primary" disabled={Boolean(stage)} onClick={save}>
             <Check size={16} aria-hidden="true" />保存看板
           </button>
         </div>

@@ -15,6 +15,8 @@ export type ActionDecision = {
 };
 export type ActionRecord = {
   id: string; version: number; plan: ActionPlan; decision: ActionDecision; context: Context;
+  progressId?: string;
+  progressDeletedAt?: string;
   status?: ActionStatus; executedOn?: string; reviewPlan?: ReviewPlan; review?: ActionReview; reviews?: ActionReview[];
 };
 export type SideMetric = { name: string; baseline?: number; target?: number; actual: number; operator: 'min' | 'max'; source?: 'owner' };

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type Ref } from 'react';
-import { BookOpen, Database, Ellipsis, MessageSquare, PanelLeftClose, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Activity, BookOpen, Database, Ellipsis, MessageSquare, Notebook, PanelLeftClose, Pencil, Plus } from 'lucide-react';
 import { taskTitle, type AnalysisTask } from './analysisTasks';
 import type { AnalysisState } from './useAnalysis';
 
@@ -45,16 +45,16 @@ function TaskRow({ task, current, running, disabled, select, manage }: {
       <div id={menuId} className="task-menu" ref={menu} popover="auto" role="group" aria-label={`「${name}」的任务操作`}
         onToggle={(event) => { if (event.newState === 'open') placeMenu(event.currentTarget); }}>
         <button type="button" className="text-button" onClick={() => choose('rename')}><Pencil size={15} aria-hidden="true" />重命名</button>
-        <button type="button" className="text-button task-menu-delete" onClick={() => choose('delete')}><Trash2 size={15} aria-hidden="true" />删除</button>
+        <button type="button" className="text-button task-menu-delete" onClick={() => choose('delete')}>删除</button>
       </div>
     </li>
   );
 }
 
-export function TaskSidebar({ flow, hidden, reading, close, create, select, manage, newTaskButton, openSemantics, openExperience, workspace }: {
+export function TaskSidebar({ flow, hidden, reading, close, create, select, manage, newTaskButton, openSemantics, openExperience, openMemory, openProgress, workspace }: {
   flow: AnalysisState; hidden: boolean; reading: boolean; close: () => void; create: () => void;
   select: (id: string) => void; manage: (operation: TaskOperation) => void; newTaskButton: Ref<HTMLButtonElement>;
-  openSemantics: () => void; openExperience: () => void; workspace?: 'experience' | 'semantics';
+  openSemantics: () => void; openExperience: () => void; openMemory: () => void; openProgress: () => void; workspace?: 'progress' | 'experience' | 'semantics' | 'memory';
 }) {
   return (
     <aside id="analysis-tasks" className="analysis-sidebar" aria-label="分析任务" hidden={hidden} onKeyDown={(event) => {
@@ -81,11 +81,17 @@ export function TaskSidebar({ flow, hidden, reading, close, create, select, mana
       </section>
       {flow.storageError && <p className="task-storage-error" role="status">本机暂时无法保存记录。</p>}
       <nav className="task-semantic-footer" aria-label="分析资料">
+        <button type="button" className="button task-semantic-entry" aria-current={workspace === 'progress' ? 'page' : undefined} onClick={openProgress}>
+          <Activity size={16} aria-hidden="true" />进度监控
+        </button>
         <button type="button" className="button task-semantic-entry" aria-current={workspace === 'experience' ? 'page' : undefined} onClick={openExperience}>
           <BookOpen size={16} aria-hidden="true" />经验库
         </button>
         <button type="button" className="button task-semantic-entry" aria-current={workspace === 'semantics' ? 'page' : undefined} onClick={openSemantics}>
-          <Database size={16} aria-hidden="true" />业务背景与记忆管理
+          <Database size={16} aria-hidden="true" />业务背景
+        </button>
+        <button type="button" className="button task-semantic-entry" aria-current={workspace === 'memory' ? 'page' : undefined} onClick={openMemory}>
+          <Notebook size={16} aria-hidden="true" />记忆管理
         </button>
       </nav>
     </aside>

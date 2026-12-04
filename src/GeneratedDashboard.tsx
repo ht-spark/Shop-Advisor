@@ -5,7 +5,7 @@ import { BoardComparison } from './BoardComparison';
 import { boardMetrics, type BoardTheme, type BoardWidget, type DashboardPlan } from './dashboardPlan';
 import { dashboardInsight } from './demo';
 import { datasetOptions, dimensions, formatDifference, formatMetric, isComparable, percentChange, queryBreakdown, queryMetrics, type Context, type Dataset, type DetailRow, type Dimension, type Metric, type Summary } from './orders';
-import { BreakdownChart, ChannelTrend, TrendChart, TrendTable } from './TrendChart';
+import { BreakdownChart, ChannelTrend, TrendChart, TrendTable } from './DashboardCharts';
 import { Delta } from './ui';
 
 type BoardData = {

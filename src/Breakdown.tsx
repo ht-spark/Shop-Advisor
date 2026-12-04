@@ -1,7 +1,7 @@
 import { ArrowDown, ArrowDownUp, ArrowUp } from 'lucide-react';
 import { memo, useMemo, useState } from 'react';
 import { dimensions, formatDifference, formatMetric, incompleteNotice, isComparable, metrics, percentChange, queryBreakdown, trendLabel, type Context, type Dataset, type DetailRow, type Dimension, type Metric, type Summary } from './orders';
-import { BreakdownChart } from './TrendChart';
+import { BreakdownChart } from './DashboardCharts';
 import type { BoardTheme } from './dashboardPlan';
 
 const columns = { label: '分项', current: '本期', previous: '对比期', difference: '差值', change: '变化率' } as const;

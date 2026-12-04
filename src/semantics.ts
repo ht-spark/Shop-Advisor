@@ -9,12 +9,12 @@ const emptyDatasetPrefix = 'store-empty-';
 export const emptyStoreDatasetId = (storeId: string) => emptyDatasetPrefix + storeId;
 export const isEmptyStoreDataset = (datasetId: string) => datasetId.startsWith(emptyDatasetPrefix);
 
-export function emptyStoreDataset(store: SemanticStore): Dataset {
-  const end = new Intl.DateTimeFormat('sv-SE', { timeZone: store.timeZone || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).format();
+export function emptyStoreDataset(store?: SemanticStore): Dataset {
+  const end = new Intl.DateTimeFormat('sv-SE', { timeZone: store?.timeZone || 'UTC', year: 'numeric', month: '2-digit', day: '2-digit' }).format();
   return {
-    id: emptyStoreDatasetId(store.id), store,
-    source: store.scope === 'demo' ? { kind: 'demo', scene: 'orders' }
-      : { kind: 'import', filename: '暂无订单', hash: '', sheet: '', importedAt: '', timeZone: store.timeZone },
+    id: emptyStoreDatasetId(store?.id ?? ''), store: store ?? { id: '', name: '' },
+    source: store?.scope === 'demo' ? { kind: 'demo', scene: 'orders' }
+      : { kind: 'import', filename: '暂无订单', hash: '', sheet: '', importedAt: '', timeZone: store?.timeZone },
     range: { start: end, end }, completeDates: [], orders: [],
   };
 }
@@ -24,24 +24,27 @@ export type EntryStatus = 'pending' | 'enabled' | 'disabled';
 export type EntryInput = {
   kind: EntryKind; title: string; description: string; status: EntryStatus;
   unit?: string; dataFields?: string;
-  verified?: boolean; start?: string; end?: string; startTime?: string; endTime?: string;
+  preference?: boolean; tags?: string[]; experienceId?: string; verified?: boolean; start?: string; end?: string; startTime?: string; endTime?: string;
   target?: string; alias?: string; channel?: string; metric?: Metric; direction?: 'down' | 'up';
   dimension?: Dimension; exception?: string; positive?: boolean; completed?: boolean; constraints?: string[]; actionKey?: string;
 };
-export type EntrySource = { taskId: string; datasetId: string; title: string; evidence: string[]; roundId?: string; feedbackId?: string; feedbackVersion?: number };
+export type EntrySource = { taskId: string; datasetId: string; title: string; evidence: string[]; roundId?: string; messageId?: string; toolCallIds?: string[]; feedbackId?: string; feedbackVersion?: number; progressId?: string; actionId?: string };
 export type SemanticEntry = EntryInput & {
   id: string; storeId: string; version: number; updatedAt: string; source?: EntrySource; assistantSources?: AssistantSource[];
   origin?: 'demo' | 'owner' | 'task' | 'assistant'; draftState?: 'pending' | 'review';
-  deletedAt?: string; rejectedAt?: string;
+  deletedAt?: string; rejectedAt?: string; unavailable?: boolean; organized?: boolean; sources?: EntrySource[]; conflicts?: string[];
 };
 export type DatasetBinding = { datasetId: string; storeId: string; label: string; normalizationVersion: string; boundAt: string };
 export type SemanticWorkspace = {
   stores: SemanticStore[]; deletedStores: SemanticStore[]; store?: SemanticStore; binding?: DatasetBinding; deletedBinding?: boolean; entries: SemanticEntry[];
 };
 export type SemanticMatch = { entry: SemanticEntry; intersections?: { current?: DateRange; previous?: DateRange } };
+export type MemoryReference = SemanticMatch & { purpose: 'background' | 'verify'; core?: boolean };
+export type MemoryOverview = { core: MemoryReference[]; recent: SemanticEntry[]; pending: number };
 export type SemanticSnapshot = {
   id: string; context: Context; metricVersion: string; storeVersion?: number; available: Dimension[]; entries: SemanticMatch[];
   issues: { field: 'metric' | 'channel' | 'time' | 'schedule'; message: string; options: string[] }[];
+  memories?: MemoryReference[];
   firstDimension?: Dimension; diagnosisRecall?: RecallCandidate[];
 };
 export const entryKinds: Record<EntryKind, string> = {
@@ -51,6 +54,11 @@ export const entryKinds: Record<EntryKind, string> = {
 export const entryStatuses: Record<EntryStatus, string> = { pending: '待确认', enabled: '已启用', disabled: '已停用' };
 export const profileKinds: EntryKind[] = ['schedule', 'slot', 'channel', 'product', 'constraint'];
 export const memoryKinds: EntryKind[] = ['fact', 'event', 'follow_up', 'diagnosis', 'action'];
+export function isConversationPreference(entry: SemanticEntry) {
+  return entry.kind === 'fact' && entry.preference === true && entry.origin === 'task'
+    && entry.organized === true && Boolean(entry.source?.roundId) && !entry.source?.feedbackId
+    && !entry.assistantSources?.length;
+}
 export const experienceKinds: EntryKind[] = ['diagnosis', 'action'];
 export const experienceStatuses = { ...entryStatuses, pending: '待审核', review: '待复核', rejected: '已驳回', deleted: '已删除' };
 export const normalizationVersion = 'orders-v2';
@@ -67,7 +75,7 @@ export function normalizeTerm(value: string) {
 
 export function matchingMetricDefinitions(expression: string, entries: SemanticEntry[]) {
   const text = normalizeTerm(expression);
-  return entries.filter((entry) => entry.kind === 'metric_definition' && entry.status === 'enabled' && text.includes(normalizeTerm(entry.title)));
+  return entries.filter((entry) => entry.kind === 'metric_definition' && !entry.deletedAt && entry.status === 'enabled' && text.includes(normalizeTerm(entry.title)));
 }
 
 const metricTerms: Record<Metric, string[]> = {
@@ -78,7 +86,7 @@ const metricTerms: Record<Metric, string[]> = {
 
 export function matchingMetrics(expression: string, entries: SemanticEntry[] = []): Metric[] {
   const text = normalizeTerm(expression);
-  const local = entries.flatMap((item) => item.kind === 'knowledge' && item.status === 'enabled' && item.target && Object.hasOwn(metricTerms, item.target) && text.includes(normalizeTerm(item.title))
+  const local = entries.flatMap((item) => item.kind === 'knowledge' && !item.deletedAt && item.status === 'enabled' && item.target && Object.hasOwn(metricTerms, item.target) && text.includes(normalizeTerm(item.title))
     ? [item.target as Metric] : []);
   if (local.length) return [...new Set(local)];
   return (Object.keys(metricTerms) as Metric[]).filter((metric) => metricTerms[metric].some((word) => text.includes(word)));
@@ -99,7 +107,7 @@ export function intersection(a: DateRange, b: DateRange): DateRange | undefined 
 export function profileRules(entries: SemanticEntry[], range: DateRange): SemanticRules {
   const rules: SemanticRules = { channels: [], slots: {}, ownerConfigured: true };
   for (const item of entries) {
-    if (item.status !== 'enabled' || (item.start && item.start > range.end) || (item.end && item.end < range.start)) continue;
+    if (item.deletedAt || item.status !== 'enabled' || (item.start && item.start > range.end) || (item.end && item.end < range.start)) continue;
     if (item.kind === 'channel' && item.alias && item.target) rules.channels.push({ raw: normalizeTerm(item.alias), canonical: item.target });
     if (item.kind === 'slot' && item.target && item.target !== 'other') {
       rules.slots[item.target as TimeSlot] = { label: item.title, start: minuteOf(item.startTime), end: minuteOf(item.endTime) };
@@ -115,7 +123,7 @@ export function dayApplies(item: EntryInput, date: string) {
 }
 
 export function memoryMatches(item: SemanticEntry, context: Context, scene?: Scene): SemanticMatch | undefined {
-  if (!memoryKinds.includes(item.kind) || item.status !== 'enabled' || item.completed) return;
+  if (!memoryKinds.includes(item.kind) || item.status !== 'enabled' || item.completed || item.deletedAt) return;
   if (item.metric && item.metric !== context.metric) return;
   const channel = item.channel && (context.rules?.channels.find(({ raw }) => raw === normalizeTerm(item.channel!))?.canonical ?? item.channel);
   if (channel && channel !== '全部' && context.filters.channel && normalizeTerm(channel) !== normalizeTerm(context.filters.channel)) return;

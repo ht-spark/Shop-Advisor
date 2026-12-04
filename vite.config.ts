@@ -1,8 +1,9 @@
 import { defineConfig } from 'vite';
 import { piServer } from './piServer';
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   base: './',
+  define: { __SHOP_ADVISOR_CLEAN__: mode === 'clean' },
   plugins: [piServer()],
   optimizeDeps: { include: ['xlsx'] },
   server: {
@@ -20,4 +21,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

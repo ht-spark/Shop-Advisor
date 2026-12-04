@@ -1,4 +1,3 @@
-/* Hallmark · shape: app screen · genre: modern-minimal · theme: ice white, slate blue, lemon · redesign: restyle · v2.0.0 */
 .global-assistant {
   --assistant-edge: var(--space-md);
   --assistant-bottom: var(--space-md);
@@ -18,15 +17,17 @@
   height: var(--assistant-button-height);
   gap: var(--space-xs);
   padding-inline: var(--space-sm);
-  border-color: var(--color-rule);
-  border-radius: var(--radius-card);
-  background: var(--color-paper-raised);
-  color: var(--color-ink-2);
+  border-color: var(--color-clear);
+  border-radius: var(--radius-pill);
+  background: var(--color-ink);
+  color: var(--color-paper-raised);
   box-shadow: var(--shadow-menu);
 }
-.global-assistant-launcher.button[aria-expanded='true'] { background: var(--color-paper-selected); border-color: var(--color-selected-rule); }
+.global-assistant-launcher.button > svg { color: var(--color-accent); }
+.global-assistant-launcher.button[aria-expanded='true'] { background: var(--color-paper-selected); color: var(--color-accent-ink); border-color: var(--color-selected-rule); }
+.global-assistant-launcher.button[aria-expanded='true'] > svg { color: inherit; }
 @media (hover: hover) {
-  .global-assistant-launcher.button:not([aria-expanded='true']):hover { background: var(--color-paper-2); }
+  .global-assistant-launcher.button:not([aria-expanded='true']):hover { background: var(--color-ink-2); }
 }
 
 .global-assistant-panel {
@@ -220,4 +221,15 @@
 @media (max-height: 34rem) {
   .global-assistant[data-analysis='true'][data-open='true'] { --assistant-bottom: var(--space-xs); }
   .global-assistant-panel { min-height: min(19rem, 70dvh); }
+}
+
+@media (pointer: fine) {
+  .global-assistant, .global-assistant[data-analysis='true'] { position: relative; inset: auto; width: auto; }
+  .global-assistant-launcher.button { height: 36px; min-height: 36px; box-shadow: none; }
+  .global-assistant-panel {
+    inset-block: calc(100% + var(--space-sm)) auto;
+    width: min(26rem, calc(100vi - 2 * var(--gutter)));
+    height: min(38rem, calc(100dvh - var(--topbar-height) - var(--space-lg)));
+    min-height: 0;
+  }
 }

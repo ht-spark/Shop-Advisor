@@ -5,7 +5,7 @@ import { demoDataset, selectDimension } from './demo';
 import { loadDatasets, saveDataset } from './datasetStorage';
 import { allFilters, canonicalChannel, datasetOptions, metricVersion, dimensionKeys, isDate, makeContext, metricKeys, queryMetrics, sceneKeys, timeSlots, type Context, type Dataset, type Dimension, type Filters, type Metric, type Period, type Scene, type TimeSlot } from './orders';
 import { emptyStoreDataset, profileRules, type AnalysisStores, type SemanticWorkspace } from './semantics';
-import { bindDataset, getAnalysisStores, getWorkspace } from './semanticsApi';
+import { bindDataset, getAnalysisStores, getWorkspace, syncProgressDataset } from './semanticsApi';
 import { useAnalysis } from './useAnalysis';
 import { piStatus, type PiStatus, type UpdatePi } from './piApi';
 import { isThinkingLevel, supportsThinkingLevel, type ThinkingLevel } from './modelOptions';
@@ -15,11 +15,12 @@ import { GlobalAssistant } from './GlobalAssistant';
 import type { HelpTarget } from './assistantProtocol';
 import type { SemanticSelection } from './SemanticsWorkspace';
 import type { SemanticStore } from './semantics';
+import { removeBoardDrafts } from './boardDraft';
+import { cleanEdition } from './buildEdition';
 
 const ImportOrders = lazy(() => import('./ImportOrders'));
 const Analysis = lazy(() => import('./Analysis'));
 const Dashboard = lazy(() => import('./Dashboard'));
-const StoreEditor = lazy(() => import('./SemanticsWorkspace').then(({ StoreEditor }) => ({ default: StoreEditor })));
 const selectableScenes = sceneKeys;
 const modelPreference = 'shop-advisor.selected-model';
 const emptyBindings: Record<string, string> = {};
@@ -34,7 +35,7 @@ function readLocation(): Location {
   const end = params.get('to') ?? '';
   return {
     view: params.get('view') === 'analysis' ? 'analysis' : 'dashboard',
-    scene: selectableScenes.find((key) => key === params.get('scene')) ?? 'orders',
+    scene: (!cleanEdition && selectableScenes.find((key) => key === params.get('scene'))) || 'orders',
     store: params.get('store') ?? '',
     dataset: params.get('dataset') ?? '',
     board: params.get('board') || defaultBoard,
@@ -48,7 +49,7 @@ function readLocation(): Location {
 function hrefFor(location: Location) {
   const params = new URLSearchParams();
   if (location.view === 'analysis') params.set('view', 'analysis');
-  if (location.scene !== 'orders') params.set('scene', location.scene);
+  if (!cleanEdition && location.scene !== 'orders') params.set('scene', location.scene);
   if (location.store) params.set('store', location.store);
   if (location.dataset) params.set('dataset', location.dataset);
   if (location.board !== defaultBoard) params.set('board', location.board);
@@ -88,11 +89,10 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [storageError, setStorageError] = useState(false);
   const [importing, setImporting] = useState<ImportTarget>();
-  const [creatingStore, setCreatingStore] = useState(false);
   const importTrigger = useRef<HTMLElement | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [semanticSelection, setSemanticSelection] = useState<SemanticSelection>();
-  const [maintenanceStore, setMaintenanceStore] = useState<SemanticStore>();
+  const [progress, setProgress] = useState<{ id?: string; actionId?: string }>();
   const [assistantReturn, setAssistantReturn] = useState<View>();
   const [assistantOpen, setAssistantOpen] = useState(false);
   const [dashboardHelp, setDashboardHelp] = useState<{ target: 'import' | 'period' | 'filters' | 'boards'; id: string }>();
@@ -110,15 +110,16 @@ export function App() {
   }, []);
   const settings = usePreferences();
   const { view, scene, metric } = location;
-  const demo = demoDataset(scene);
+  const demo = useMemo(() => cleanEdition ? undefined : demoDataset(scene), [scene]);
+  const demoStoreId = demo?.store.id ?? '';
   const bindings = storeDirectory?.bindings ?? emptyBindings;
   const stores = storeDirectory?.stores ?? [];
   const legacyBoard = library.boards.find(({ id }) => id === location.board);
   const legacyPreset = library.presetDatasetId && bindings[library.presetDatasetId];
-  const legacyOwner = legacyBoard ? boardOwner(legacyBoard, bindings, demo.store.id) : bindings[location.dataset] || legacyPreset;
-  const selectedStore = stores.find(({ id }) => id === (location.store || legacyOwner || demo.store.id));
+  const legacyOwner = legacyBoard ? boardOwner(legacyBoard, bindings, demoStoreId) : bindings[location.dataset] || legacyPreset;
+  const selectedStore = stores.find(({ id }) => id === (location.store || legacyOwner || demo?.store.id || stores[0]?.id));
   const storeId = selectedStore?.id;
-  const scopedLibrary = storeId ? storeBoards(library, storeId, bindings, demo.store.id) : { boards: [], presetDatasetId: undefined };
+  const scopedLibrary = storeId ? storeBoards(library, storeId, bindings, demoStoreId) : { boards: [], presetDatasetId: undefined };
   const activeBoard = scopedLibrary.boards.find(({ id }) => id === location.board);
   const activeBoardId = activeBoard?.id ?? defaultBoard;
   const storeImports = storeId ? imports.filter(({ id }) => bindings[id] === storeId) : [];
@@ -129,8 +130,8 @@ export function App() {
   const requestedDatasetId = activeBoard ? activeBoard.datasetId : presetDatasetId;
   const imported = storeImports.find((item) => item.id === requestedDatasetId);
   const missingDataset = Boolean(requestedDatasetId && !imported);
-  const emptyDataset = useMemo(() => selectedStore && emptyStoreDataset(selectedStore), [selectedStore]);
-  const dataset = imported ?? (storeId === demo.store.id && !missingDataset ? demo : emptyDataset ?? demo);
+  const emptyDataset = useMemo(() => emptyStoreDataset(selectedStore), [selectedStore]);
+  const dataset = imported ?? (demo && ((storeId === demoStoreId && !missingDataset) || !selectedStore) ? demo : emptyDataset);
   const workspace = storeId && semantics?.store?.id === storeId ? semantics : undefined;
   const period = scopedLocation && (typeof location.period === 'number' || (location.period.start >= dataset.range.start && location.period.end <= dataset.range.end)) ? location.period : 7;
   const rulesFor = useCallback((range: Period) => profileRules(workspace?.entries ?? [], makeContext(dataset, range, metric).current), [workspace, dataset, metric]);
@@ -203,7 +204,8 @@ export function App() {
       setImports(sorted);
       try {
         const current = readLocation();
-        const { legacyActive, ...savedLibrary } = readBoardLibrary(localStorage, sorted, current.store ? '' : current.dataset, demoDataset(current.scene).store.id);
+        const { legacyActive, ...savedLibrary } = readBoardLibrary(localStorage, sorted, current.store ? '' : current.dataset,
+          cleanEdition ? '' : demoDataset(current.scene).store.id);
         setLibrary(savedLibrary);
         if (localStorage.getItem(boardLibraryKey) === null && (savedLibrary.boards.length || savedLibrary.presetDatasetId)) {
           localStorage.setItem(boardLibraryKey, JSON.stringify(savedLibrary));
@@ -224,7 +226,7 @@ export function App() {
   useEffect(() => {
     const read = () => {
       setSemanticSelection(undefined);
-      setMaintenanceStore(undefined);
+      setProgress(undefined);
       setAssistantReturn(undefined);
       setDashboardHelp(undefined);
       setLocation(readLocation());
@@ -246,7 +248,7 @@ export function App() {
 
   const openSemantics = useCallback((selection?: SemanticSelection) => {
     if (!selection) setAssistantReturn(undefined);
-    setMaintenanceStore(undefined);
+    setProgress(undefined);
     setSemanticSelection(selection);
   }, []);
 
@@ -259,21 +261,28 @@ export function App() {
 
   function fromDashboard(context: Context) {
     if (!storeId || missingDataset) return;
+    if (cleanEdition && !model) { openSettings(); return; }
     flow.begin(context.metric, undefined, { ...context, storeId, analysisStoreId: storeId }, dataset);
     update({ view: 'analysis', store: storeId, metric: context.metric });
   }
 
-  function chooseStore(id: string) {
-    if (id === storeId) return;
-    focusNextHeading.current = view === 'analysis';
-    setDashboardHelp(undefined);
-    openSemantics();
-    update({ ...boardLocation(defaultBoard), store: id, scene: 'orders', metric: 'revenue' });
+  function addFirstStore() {
+    setAssistantReturn('dashboard');
+    openSemantics({ scope: 'business', manageStore: true });
+    update({ view: 'analysis' });
   }
 
-  function closeStoreEditor() {
-    setCreatingStore(false);
-    requestAnimationFrame(() => document.querySelector<HTMLElement>('.dashboard-store .picker-trigger')?.focus());
+  function chooseStore(id: string) {
+    if (id === storeId) return;
+    setDashboardHelp(undefined);
+    setImporting(undefined);
+    if (progress) setProgress({});
+    if (semanticSelection) {
+      const store = stores.find((item) => item.id === id);
+      setSemanticSelection({ tab: semanticSelection.tab, storeId: id, scope: store?.scope });
+    }
+    focusNextHeading.current = view === 'dashboard' ? !assistantOpen : !progress && !semanticSelection;
+    update({ ...boardLocation(defaultBoard), store: id, scene: 'orders', metric: 'revenue' });
   }
 
   function persistLibrary(next: BoardLibrary) {
@@ -303,8 +312,9 @@ export function App() {
   }
 
   function deleteBoard(id: string) {
-    if (!scopedLibrary.boards.some((board) => board.id === id)) throw new Error('找不到要删除的看板。');
+    if (!storeId || !scopedLibrary.boards.some((board) => board.id === id)) throw new Error('找不到要删除的看板。');
     persistLibrary({ ...library, boards: library.boards.filter((board) => board.id !== id) });
+    removeBoardDrafts(storeId, id);
     if (location.board === id) selectBoard(defaultBoard);
   }
 
@@ -320,10 +330,21 @@ export function App() {
     requestAnimationFrame(() => importTrigger.current?.focus({ preventScroll: true }));
   }
 
+  const syncedProgressDatasets = useRef(new Set<string>());
+  useEffect(() => {
+    for (const dataset of imports) {
+      if (bindings[dataset.id] !== dataset.store.id || syncedProgressDatasets.current.has(dataset.id)) continue;
+      syncedProgressDatasets.current.add(dataset.id);
+      void syncProgressDataset(dataset).catch(() => syncedProgressDatasets.current.delete(dataset.id));
+    }
+  }, [imports, bindings]);
+
   async function finishImport(item: Dataset) {
     if (!importing || item.store.id !== importing.store.id) throw new Error('订单必须导入到当前门店。');
     await bindDataset(item, importing.store.id);
     const saved = await saveDataset(item);
+    await syncProgressDataset(saved);
+    syncedProgressDatasets.current.add(saved.id);
     setImports((current) => sortImports([saved, ...current.filter(({ id }) => id !== saved.id)]));
     setStorageError(false);
     activateImport(saved);
@@ -335,7 +356,7 @@ export function App() {
     }
     const { boardId, store } = importing;
     const nextBindings = { ...bindings, [item.id]: store.id };
-    if (boardId) persistLibrary(linkBoardDataset(library, boardId, item.id, store.id, nextBindings, demo.store.id));
+    if (boardId) persistLibrary(linkBoardDataset(library, boardId, item.id, store.id, nextBindings, demoStoreId));
     setStoreDirectory((directory) => directory && { ...directory, bindings: { ...directory.bindings, [item.id]: store.id } });
     refreshSemantics();
     const current = readLocation();
@@ -357,17 +378,10 @@ export function App() {
     window.requestAnimationFrame(() => settingsTrigger.current?.focus({ preventScroll: true }));
   }
 
-  const pageStore = view === 'analysis' && semanticSelection ? maintenanceStore ?? selectedStore : selectedStore;
-
-  function chooseAssistantStore(id: string) {
-    if (semanticSelection && view === 'analysis') {
-      const store = stores.find((item) => item.id === id);
-      if (store) {
-        setMaintenanceStore(store);
-        setSemanticSelection({ tab: semanticSelection.tab, storeId: id, scope: store.scope });
-      }
-    } else chooseStore(id);
-  }
+  const pageStore = selectedStore;
+  const assistantPage = view === 'analysis' && semanticSelection
+    ? semanticSelection.tab === 'experience' || semanticSelection.tab === 'memory' ? semanticSelection.tab : 'semantics'
+    : view;
 
   function assistantNavigate(target: HelpTarget | SemanticSelection, trigger: HTMLElement) {
     if (target === 'settings') { openSettings(trigger); return; }
@@ -388,8 +402,11 @@ export function App() {
       kind: target === 'slots' ? 'slot' : undefined, scope: pageStore?.scope, storeId: pageStore?.id,
     };
     if (!assistantReturn) setAssistantReturn(view);
-    openSemantics({ ...locate, navigationId: crypto.randomUUID() });
-    update({ view: 'analysis' });
+    const targetStore = stores.find(({ id }) => id === locate.storeId) ?? selectedStore;
+    const switched = targetStore && targetStore.id !== storeId;
+    openSemantics({ ...locate, storeId: targetStore?.id, scope: targetStore?.scope ?? locate.scope, navigationId: crypto.randomUUID() });
+    update(switched ? { ...boardLocation(defaultBoard), view: 'analysis', store: targetStore.id, scene: 'orders', metric: 'revenue' }
+      : { view: 'analysis' });
   }
 
   function returnFromSemantics() {
@@ -412,8 +429,16 @@ export function App() {
             <a href={hrefFor({ ...location, view: 'dashboard' })} aria-current={view === 'dashboard' ? 'page' : undefined} onClick={(event) => navigate(event, 'dashboard')}>看经营</a>
             <a href={hrefFor({ ...location, view: 'analysis' })} aria-current={view === 'analysis' ? 'page' : undefined} onClick={(event) => navigate(event, 'analysis')}>分析与建议</a>
           </nav>
-          <button type="button" className="button button-outline settings-toggle" aria-haspopup="dialog" aria-expanded={settingsOpen}
-            aria-controls={settingsOpen ? 'app-settings' : undefined} onClick={(event) => openSettings(event.currentTarget)}><Settings2 size={15} aria-hidden="true" />设置</button>
+          <div className="topbar-actions">
+            <button type="button" className="button button-outline settings-toggle" aria-haspopup="dialog" aria-expanded={settingsOpen}
+              aria-controls={settingsOpen ? 'app-settings' : undefined} onClick={(event) => openSettings(event.currentTarget)}><Settings2 size={15} aria-hidden="true" />设置</button>
+            <GlobalAssistant key={pageStore?.id ?? 'no-store'} context={{ page: assistantPage,
+              storeName: pageStore?.name, hasOrders: Boolean(pageStore && pageStore.id === storeId
+                && (view === 'dashboard' ? !missingDataset && dataset.orders.length : flow.analysisDataset?.orders.length)),
+              periods: view === 'dashboard' && selectedStore && !missingDataset && dataset.completeDates.length ? { current: context.current, previous: context.previous } : undefined }}
+              model={model} thinkingLevel={thinkingLevel} pageStore={pageStore} stores={stores} navigate={assistantNavigate} changed={refreshSemantics}
+              open={assistantOpen} setOpen={setAssistantOpen} chooseStore={chooseStore} />
+          </div>
         </div>
       </header>
       {loading || (!storeDirectory && !storeLoadError) ? (
@@ -425,7 +450,7 @@ export function App() {
           {(view === 'dashboard' || assistantReturn === 'dashboard') && (
             <div hidden={view !== 'dashboard'}>
             <Dashboard key={storeId ?? 'no-store'} headingRef={headingRef} active={view === 'dashboard'} help={dashboardHelp}
-              stores={stores} store={selectedStore} storeError={storeLoadError} chooseStore={chooseStore} createStore={() => setCreatingStore(true)} reloadStores={refreshSemantics}
+              store={selectedStore} stores={stores} onSelectStore={chooseStore} storeError={storeLoadError} onAddFirstStore={addFirstStore}
               dataset={dataset} onImport={openImport} context={context} summary={summary} dimension={dimension} available={options.dimensions} pickDimension={(dimension) => update({ dimension })}
               period={period} pickPeriod={(period) => update({ period })}
               pickMetric={(metric) => update({ metric })} onAnalyze={fromDashboard}
@@ -442,24 +467,12 @@ export function App() {
               selectModel={selectModel} thinkingLevel={thinkingLevel} selectThinkingLevel={selectThinkingLevel}
               updatePi={updatePi} refreshSemantics={refreshSemantics} openSettings={openSettings} importOrders={(trigger) => openImport(undefined, trigger)}
               semantics={semanticSelection} onSemantics={openSemantics} onSemanticsReturn={returnFromSemantics}
-              onMaintenanceStore={setMaintenanceStore} returnLabel={assistantReturn === 'dashboard' ? '返回看经营' : undefined}
+              progress={progress} onProgress={setProgress} returnLabel={assistantReturn === 'dashboard' ? '返回看经营' : undefined}
               semanticsRevision={semanticsRevision} />
           )}
         </Suspense>
       )}
-      <GlobalAssistant key={pageStore?.id ?? 'no-store'} context={{ page: view === 'analysis' && semanticSelection ? semanticSelection.tab === 'experience' ? 'experience' : 'semantics' : view,
-        storeName: pageStore?.name, hasOrders: Boolean(pageStore && pageStore.id === storeId
-          && (view === 'dashboard' ? !missingDataset && dataset.orders.length : flow.analysisDataset?.orders.length)),
-        periods: view === 'dashboard' && selectedStore && !missingDataset && dataset.completeDates.length ? { current: context.current, previous: context.previous } : undefined }}
-        model={model} thinkingLevel={thinkingLevel} pageStore={pageStore} stores={stores} navigate={assistantNavigate} changed={refreshSemantics}
-        open={assistantOpen} setOpen={setAssistantOpen} chooseStore={chooseAssistantStore} />
       {settingsOpen && <AppSettings {...settings} models={pi.models} selectedModel={model?.id} updatePi={updatePi} onClose={closeSettings} />}
-      {creatingStore && <Suspense fallback={null}><StoreEditor scope="business" close={closeStoreEditor} onSaved={(store) => {
-        setStoreDirectory((directory) => ({ bindings: directory?.bindings ?? {}, stores: [...(directory?.stores ?? []), store] }));
-        closeStoreEditor();
-        chooseStore(store.id);
-        refreshSemantics();
-      }} /></Suspense>}
       {importing && <Suspense fallback={null}><ImportOrders store={importing.store} datasets={imports.filter(({ id, store }) => store.id === importing.store.id && (!bindings[id] || bindings[id] === store.id))}
         targetName={importing.boardId ? library.boards.find(({ id }) => id === importing.boardId)?.name ?? '默认预设' : '行动回看'}
         onClose={closeImport} onActivate={activateImport} onSave={finishImport} /></Suspense>}

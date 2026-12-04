@@ -1,4 +1,4 @@
-import { Braces, Pencil, Plus, Settings2, Trash2, Type, X } from 'lucide-react';
+import { Braces, Pencil, Plus, Settings2, Type, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { generationDefaults, isBailianKimiPro, minimumOutputTokens, supportsThinkingLevel, thinkingLevels, type ModelProtocol, type ThinkingLevel } from './modelOptions';
 import { OptionPicker, type PickerOption } from './OptionPicker';
@@ -139,13 +139,19 @@ export function AppSettings({ preferences, update, models, selectedModel, update
     finally { setSaving(false); }
   }
 
+  function dismiss() {
+    if (saving) return;
+    if (showForm) closeEditor();
+    else onClose();
+  }
+
   return <dialog id="app-settings" ref={dialog} className="settings-dialog" aria-labelledby="settings-heading"
-    onCancel={(event) => { event.preventDefault(); onClose(); }}
+    onCancel={(event) => { event.preventDefault(); dismiss(); }}
     onPointerDown={(event) => { backdropPressed.current = event.target === event.currentTarget; }}
-    onClick={(event) => { if (backdropPressed.current && event.target === event.currentTarget) onClose(); }}>
+    onClick={(event) => { if (!showForm && backdropPressed.current && event.target === event.currentTarget) dismiss(); }}>
     <header className="settings-header">
       <h2 id="settings-heading"><Settings2 size={19} aria-hidden="true" />设置</h2>
-      <button type="button" className="text-button button-icon" onClick={onClose} aria-label="关闭设置"><X size={19} aria-hidden="true" /></button>
+      <button type="button" className="text-button button-icon" disabled={saving} onClick={onClose} aria-label="关闭设置"><X size={19} aria-hidden="true" /></button>
     </header>
     <div className="settings-content">
       <section className="settings-section settings-appearance" aria-labelledby="appearance-heading">
@@ -177,8 +183,8 @@ export function AppSettings({ preferences, update, models, selectedModel, update
               <div className="settings-model-actions">
                 <button type="button" className="text-button button-icon" disabled={saving} aria-label={'编辑 ' + model.model} title="编辑模型"
                   onClick={(event) => editModel(event.currentTarget, model)}><Pencil size={16} aria-hidden="true" /></button>
-                <button type="button" className="text-button button-icon settings-model-delete" disabled={saving} aria-label={'删除 ' + model.model} title="删除模型"
-                  onClick={() => { setRemoving(model.id); setError(''); setNotice(''); }}><Trash2 size={16} aria-hidden="true" /></button>
+                <button type="button" className="text-button settings-model-delete" disabled={saving} aria-label={'删除 ' + model.model} title="删除模型"
+                  onClick={() => { setRemoving(model.id); setError(''); setNotice(''); }}>删除</button>
               </div>
             </div>
             <dl className="settings-model-values">
@@ -195,7 +201,7 @@ export function AppSettings({ preferences, update, models, selectedModel, update
             </div>}
           </li>)}
         </ul>}
-        {!models.length && !showForm && <p className="settings-model-empty">暂无已保存的模型。</p>}
+        {!models.length && !showForm && <p className="settings-model-empty">暂无已保存的模型。新增后可在分析和看板编辑中选择。</p>}
         {notice && <p className="form-caption" role="status">{notice}</p>}
         {!showForm && error && <p className="form-error" role="alert">{error}</p>}
         {showForm && <form className="api-form" onSubmit={saveApi}>
@@ -225,9 +231,9 @@ export function AppSettings({ preferences, update, models, selectedModel, update
             {isBailian && <p className="form-caption">百炼 kimi-k3.1-pro 支持低、中、高和最大四档推理。</p>}
           </fieldset>
           {error && <p className="form-error" role="alert">{error}</p>}
-          <div className="chip-group">
-            <button type="submit" className="button button-primary" disabled={saving}>{saving ? '正在保存…' : '保存模型'}</button>
+          <div className="settings-form-actions">
             <button type="button" className="button button-outline" disabled={saving} onClick={closeEditor}>取消</button>
+            <button type="submit" className="button button-primary" disabled={saving}>{saving ? '正在保存…' : '保存模型'}</button>
           </div>
         </form>}
       </section>

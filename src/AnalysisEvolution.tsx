@@ -14,20 +14,20 @@ type ManualMetric = { id: string; name: string; baseline: string; actual: string
 const blankSide = (): ManualMetric => ({ id: crypto.randomUUID(), name: '', baseline: '', actual: '', target: '', operator: 'max' });
 const errorText = (reason: unknown) => reason instanceof Error ? reason.message : '保存失败，请重试。';
 
-export function useRoundEvolution(taskId?: string, roundId?: string) {
-  const [value, setValue] = useState<{ roundId: string; data: RoundEvolution | null }>();
+export function useRoundEvolution(storeId?: string, taskId?: string, roundId?: string) {
+  const [value, setValue] = useState<{ storeId: string; roundId: string; data: RoundEvolution | null }>();
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
   const reload = () => setRefresh((previous) => previous + 1);
   useEffect(() => {
-    if (!taskId || !roundId) return;
+    if (!storeId || !taskId || !roundId) return;
     let active = true;
     setError('');
-    void getRoundEvolution(taskId, roundId).then((data) => { if (active) setValue({ roundId, data }); })
+    void getRoundEvolution(storeId, taskId, roundId).then((data) => { if (active) setValue({ storeId, roundId, data }); })
       .catch((reason) => { if (active) setError(errorText(reason)); });
     return () => { active = false; };
-  }, [taskId, roundId, refresh]);
-  return { evolution: value?.roundId === roundId ? value?.data : undefined, reload, error };
+  }, [storeId, taskId, roundId, refresh]);
+  return { evolution: value?.storeId === storeId && value?.roundId === roundId ? value?.data : undefined, reload, error };
 }
 
 export function ExperienceUses({ items, open }: { items: ExperienceUse[]; open?: (selection: SemanticSelection) => void }) {
@@ -336,7 +336,7 @@ export function RoundEvolutionDetails({ taskId, round, datasets, modelId, track,
   importOrders?: (trigger: HTMLElement) => void;
 }) {
   const [shown, setShown] = useState(false);
-  const { evolution, reload, error } = useRoundEvolution(shown ? taskId : undefined, shown ? round.id : undefined);
+  const { evolution, reload, error } = useRoundEvolution(round.context.storeId, shown ? taskId : undefined, shown ? round.id : undefined);
   const [selected, setSelected] = useState('');
   const action = evolution?.actions.find(({ id }) => id === selected) ?? evolution?.actions.at(-1);
   return <details className="evolution-history" onToggle={(event) => { if (event.currentTarget.open) setShown(true); }}>
@@ -351,9 +351,11 @@ export function RoundEvolutionDetails({ taskId, round, datasets, modelId, track,
       {action && <div key={action.id} className="evolution-section" id={`analysis-action-${action.id}`}>
         <p><strong>{action.plan.title}</strong></p><p>{action.plan.detail}</p>
         <ExperienceUses items={evolutionActionUses(evolution, action)} open={open} />
-        <ActionExecution action={action} round={evolution.round} datasets={datasets} changed={reload} tracked={(item) => track(taskId, round.id, item)} importOrders={importOrders} />
-        <FeedbackEditor evolution={evolution} action={action} modelId={modelId} changed={reload}
-          draftSaved={(draft) => track(taskId, round.id, undefined, draft)} open={open} />
+        {action.progressId ? <p className="semantic-meta">执行与效果记录见进度监控。</p> : <>
+          <ActionExecution action={action} round={evolution.round} datasets={datasets} changed={reload} tracked={(item) => track(taskId, round.id, item)} importOrders={importOrders} />
+          <FeedbackEditor evolution={evolution} action={action} modelId={modelId} changed={reload}
+            draftSaved={(draft) => track(taskId, round.id, undefined, draft)} open={open} />
+        </>}
       </div>}
     </>}
   </details>;

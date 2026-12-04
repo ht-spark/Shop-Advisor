@@ -4,7 +4,7 @@ import type { DataScope, EntryInput, EntryKind, SemanticEntry, SemanticStore } f
 import { normalizeTerm } from './semantics';
 import type { Context } from './orders';
 
-export const fillKinds = ['knowledge', 'metric_definition', 'schedule', 'slot', 'channel', 'product', 'constraint', 'fact', 'event', 'follow_up'] as const satisfies readonly EntryKind[];
+export const fillKinds = ['knowledge', 'metric_definition', 'schedule', 'slot', 'channel', 'product', 'constraint'] as const satisfies readonly EntryKind[];
 export type FillKind = typeof fillKinds[number];
 export type AssistantTarget = { scope: DataScope; storeId: string } | { scope: DataScope; name: string; timeZone: string };
 export type AssistantSource = {
@@ -32,8 +32,8 @@ export type FillConfirm = FillIdentity & { version: number; selected: string[]; 
 export const semanticTabs = { knowledge: 'knowledge', metric_definition: 'metrics', schedule: 'profile', slot: 'profile', channel: 'profile',
   product: 'profile', constraint: 'profile', fact: 'memory', event: 'memory', follow_up: 'memory' } as const;
 
-export type AssistantPage = 'dashboard' | 'analysis' | 'semantics' | 'experience';
-export const assistantPages: Record<AssistantPage, string> = { dashboard: '看经营', analysis: '分析与建议', semantics: '业务背景与记忆管理', experience: '经验库' };
+export type AssistantPage = 'dashboard' | 'analysis' | 'semantics' | 'experience' | 'memory';
+export const assistantPages: Record<AssistantPage, string> = { dashboard: '看经营', analysis: '分析与建议', semantics: '业务背景', experience: '经验库', memory: '记忆管理' };
 export type AssistantContext = {
   page: AssistantPage; storeName?: string; hasOrders: boolean; periods?: Pick<Context, 'current' | 'previous'>;
 };
@@ -42,7 +42,7 @@ type HelpEntry = { id: HelpTarget; page: AssistantPage; title: string; terms: st
 export const assistantHelp: HelpEntry[] = [
   { id: 'import', page: 'dashboard', title: '导入订单', terms: ['导入', '上传订单', '导入后续订单', '订单文件', '更新订单'],
     prerequisite: '准备 CSV 或 XLSX 订单文件，并确认文件所属门店。',
-    steps: ['在看经营右上角选择或新建经营门店。打开「智能看板」，编辑要更新的看板，点击「导入文件」。', '选择工作表并核对字段映射和订单覆盖日期，再保存到当前门店。'], link: '前往看板编辑' },
+    steps: ['在看经营右上角选择或新建经营门店。空看板可点「前往看板编辑」，已有数据的看板可从「智能看板」进入编辑。', '在编辑页点「导入订单」，核对字段映射和覆盖日期，再保存到当前门店。'], link: '前往看板编辑' },
   { id: 'period', page: 'dashboard', title: '本期和对比期', terms: ['对比期', '本期', '怎么比较', '日期范围', '近7天', '近14天'],
     prerequisite: '比较两期变化需要两期均有完整的日期覆盖。',
     steps: ['选择近 7 天、近 14 天或自定义日期作为本期。', '对比期紧接本期之前，天数与本期相同。日期控件会列出两期的起止日期。'], link: '查看对比日期' },
@@ -60,16 +60,16 @@ export const assistantHelp: HelpEntry[] = [
     steps: ['打开应用右上角「设置」，在「模型 API」点「新增模型」。', '填写模型名称、接口协议、地址及密钥，保存后可在分析输入框选择模型。'], link: '前往模型设置' },
   { id: 'profile', page: 'semantics', title: '维护门店档案与术语', terms: ['业务背景', '门店档案', '术语', '营业安排', '经营约束', '渠道别名', '商品别名', '门店管理'],
     prerequisite: '先选择要维护的门店。也可以在「门店管理」新建。',
-    steps: ['从分析侧栏打开「业务背景与记忆管理」。', '在「门店档案」维护营业安排、别名和约束，在「行业知识」补充门店术语。'], link: '前往门店档案' },
+    steps: ['从分析侧栏打开「业务背景」。', '在「门店档案」维护营业安排、别名和约束，在「行业知识」补充门店术语。'], link: '前往门店档案' },
   { id: 'slots', page: 'semantics', title: '设置下午茶等常用时段', terms: ['下午茶', '常用时段', '下午的时间', '修改下午', '时段设置', '设置时段', '时段'],
     prerequisite: '选择门店，并确认按当地时间使用的起止时刻。',
-    steps: ['打开「业务背景与记忆管理」，进入「门店档案」，筛选「常用时段」。', '点击「新增配置」，选择「常用时段」和对应的标准时段，例如「下午」，填写名称、起止时刻后保存。'], link: '前往常用时段' },
+    steps: ['打开「业务背景」，进入「门店档案」，筛选「常用时段」。', '点击「新增配置」，选择「常用时段」和对应的标准时段，例如「下午」，填写名称、起止时刻后保存。'], link: '前往常用时段' },
   { id: 'metrics', page: 'semantics', title: '添加门店指标口径', terms: ['指标口径', '计算口径', '自定义指标', '回头客指标', '指标定义', '指标怎么算'],
     prerequisite: '准备指标的名称、单位、计算口径及所需字段。',
-    steps: ['在「业务背景与记忆管理」打开「指标口径」，点击「新增指标口径」。', '保存口径说明供分析参考。看板仍按内置指标计算。'], link: '前往指标口径' },
-  { id: 'memory', page: 'semantics', title: '管理门店记忆', terms: ['记忆管理', '长期记忆', '临时事件', '经营事实', '跟进事项', '记忆'],
-    prerequisite: '选择门店。临时事件需有具体事项、日期、起止时段和渠道。',
-    steps: ['在「业务背景与记忆管理」打开「记忆管理」。', '新增记忆，或打开已有条目核对来源、修改内容、确认或停用。'], link: '前往记忆管理' },
+    steps: ['在「业务背景」打开「指标口径」，点击「新增指标口径」。', '保存口径说明供分析参考。看板仍按内置指标计算。'], link: '前往指标口径' },
+  { id: 'memory', page: 'memory', title: '管理分析偏好', terms: ['记忆管理', '长期记忆', '分析偏好', '记忆'],
+    prerequisite: '选择门店。偏好从该门店的分析会话中自动总结。',
+    steps: ['从分析侧栏最下方打开「记忆管理」。', '打开已有偏好查看来源，或将它停用或删除。'], link: '前往记忆管理' },
   { id: 'experience', page: 'experience', title: '查看和审核经验', terms: ['经验库', '经验卡', '自进化', '诊断经验', '行动经验', '审核经验'],
     prerequisite: '诊断经验和行动经验来自实际分析及反馈。',
     steps: ['从分析侧栏打开「经验库」，选择数据范围和门店。', '核对待审核经验的证据及适用条件，再通过、编辑或停用。'], link: '前往经验库' },

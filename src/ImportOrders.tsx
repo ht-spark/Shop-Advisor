@@ -133,7 +133,10 @@ export default function ImportOrders({ store, datasets, targetName, onClose, onA
   return (
     <dialog ref={dialog} className="import-dialog" aria-labelledby="import-heading" onCancel={(event) => { event.preventDefault(); if (!saving) onClose(); }}>
       <header className="import-heading">
-        <div><h2 id="import-heading">导入订单</h2><p>{store.name} / {targetName} · 支持 .xlsx 和 .csv，每行一笔订单</p></div>
+        <div className="import-heading-copy">
+          <h2 id="import-heading">导入订单</h2>
+          <p>{store.name} / {targetName}</p>
+        </div>
         <button type="button" className="button button-icon" aria-label="关闭导入" disabled={saving} onClick={onClose}><X size={20} aria-hidden="true" /></button>
       </header>
       <ol className="import-steps" aria-label="导入进度">{steps.map((label, index) => <li key={label} aria-current={step === index ? 'step' : undefined} data-complete={index < step}><span>{index < step ? <Check size={13} aria-hidden="true" /> : index + 1}</span>{label}</li>)}</ol>
@@ -141,9 +144,10 @@ export default function ImportOrders({ store, datasets, targetName, onClose, onA
         <h3 ref={stageHeading} tabIndex={-1}>{steps[step]}</h3>
         {step === 0 && (
           <>
-            <div className="file-drop" data-dragging={dragging} onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={drop}>
+            <div className="file-drop" data-dragging={dragging} aria-busy={busy} onDragOver={(event) => { event.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={drop}>
               <FileSpreadsheet size={27} strokeWidth={1.7} aria-hidden="true" />
-              <strong>{busy ? '正在读取订单文件' : file?.name ?? '把订单文件拖到这里'}</strong>
+              <strong role="status">{busy ? '正在读取订单文件' : file?.name ?? '把订单文件拖到这里'}</strong>
+              <p>支持 .xlsx 和 .csv，每行一笔订单。</p>
               <input type="file" ref={fileInput} accept=".xlsx,.csv" hidden onChange={(event) => { void selectFile(event.target.files?.[0]); event.target.value = ''; }} />
               <button className="button button-outline" type="button" disabled={busy} onClick={() => fileInput.current?.click()}><Upload size={15} aria-hidden="true" />{file ? '重新选择' : '选择文件'}</button>
             </div>
@@ -153,10 +157,10 @@ export default function ImportOrders({ store, datasets, targetName, onClose, onA
             )}
             <div className="import-downloads">
               <button className="text-button" type="button" onClick={downloadTemplate}><Download size={15} aria-hidden="true" />下载标准模板</button>
-              <details><summary>下载示例订单</summary><div>
-                <button type="button" className="text-button" onClick={() => downloadExample('orders')}>订单量下滑（Excel）</button>
-                <button type="button" className="text-button" onClick={() => downloadExample('ticket')}>客单价下滑（CSV）</button>
-              </div></details>
+              {downloadExample && <details><summary>下载示例订单</summary><div>
+                <button type="button" className="text-button" onClick={() => downloadExample?.('orders')}>订单量下滑（Excel）</button>
+                <button type="button" className="text-button" onClick={() => downloadExample?.('ticket')}>客单价下滑（CSV）</button>
+              </div></details>}
             </div>
           </>
         )}

@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowUp, Check, ChevronDown, History, MessageSquareText, Pencil, Plus, Square, Store, Trash2, X } from 'lucide-react';
+import { ArrowLeft, ArrowUp, Check, ChevronDown, History, MessageSquareText, Pencil, Plus, Square, Store, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ComposerAttachments, ComposerUpload, submitComposerOnEnter } from './ComposerAttachments';
 import { ClarificationDialog } from './ClarificationDialog';
@@ -21,7 +21,8 @@ const groups = [
   { title: '智能体长期记忆', kinds: ['fact', 'event', 'follow_up'] },
 ];
 const defaultQuestions = { dashboard: ['对比期怎么算？', '怎么导入后续订单？'], analysis: ['如何配置模型？', '怎么继续之前的分析？'],
-  semantics: ['怎么设置下午茶时段？', '怎么添加指标口径？'], experience: ['如何审核经验卡？', '怎么管理门店记忆？'] };
+  semantics: ['怎么设置下午茶时段？', '怎么添加指标口径？'], experience: ['如何审核经验卡？', '怎么管理门店记忆？'],
+  memory: ['怎么管理门店记忆？', '怎么记录临时事件？'] };
 type Message = PiHistory[number] & { id: string; help?: HelpTarget[]; fallback?: boolean; periods?: AssistantContext['periods']; files?: string[] };
 type Session = {
   id: string; messages: Message[]; title?: string; updatedAt?: string; target?: AssistantTarget; question?: Clarification;
@@ -201,6 +202,7 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [lastRequest, setLastRequest] = useState<Parameters<typeof confirmFill>[0]>();
+  const panelRoot = useRef<HTMLDivElement>(null);
   const launcher = useRef<HTMLButtonElement>(null);
   const storePicker = useRef<HTMLSelectElement>(null);
   const historyButton = useRef<HTMLButtonElement>(null);
@@ -241,6 +243,22 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
     previousDraftId.current = draft?.id;
   }, [draft]);
   useEffect(() => () => controller.current?.abort(), []);
+  useEffect(() => {
+    if (!open || !window.matchMedia('(pointer: fine)').matches) return;
+    function dismissOutside(event: PointerEvent | KeyboardEvent) {
+      if (!(event.target instanceof Node) || panelRoot.current?.contains(event.target)) return;
+      if (document.querySelector('dialog[open], :popover-open')) return;
+      if (event.type === 'keydown' && (!(event instanceof KeyboardEvent) || event.key !== 'Escape' || event.defaultPrevented)) return;
+      setAnswering(false);
+      setOpen(false);
+    }
+    document.addEventListener('pointerdown', dismissOutside);
+    document.addEventListener('keydown', dismissOutside);
+    return () => {
+      document.removeEventListener('pointerdown', dismissOutside);
+      document.removeEventListener('keydown', dismissOutside);
+    };
+  }, [open, setOpen]);
 
   function show() {
     setOpen(true);
@@ -477,7 +495,7 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
     ? `${store.name}（${store.id.slice(0, 8)}）` : store.name;
   const displayedStore = selectedStore ? storeLabel(selectedStore) : storePlaceholder;
   const activity = stage === 'reading' ? '读取资料' : stage === 'saving' ? '正在保存' : stage === 'replying' ? '正在回复' : stage === 'loading' ? '正在读取草稿' : '';
-  return <div className="global-assistant" data-analysis={context.page === 'analysis'} data-open={open}>
+  return <div ref={panelRoot} className="global-assistant" data-analysis={context.page === 'analysis'} data-open={open}>
     <button ref={launcher} type="button" className="button button-outline global-assistant-launcher" aria-label="全局助手"
       aria-expanded={open} aria-controls={open ? 'global-assistant-panel' : undefined} onClick={() => open ? close() : show()}>
       <MessageSquareText size={18} aria-hidden="true" /><span>全局助手</span>
@@ -524,8 +542,8 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
               </button>
               <button type="button" className="text-button button-icon" aria-label={`重命名「${title}」`} title="重命名" disabled={busy}
                 onClick={() => setOperation({ id: item.id, action: 'rename' })}><Pencil size={15} aria-hidden="true" /></button>
-              <button type="button" className="text-button button-icon" aria-label={`删除「${title}」`} title="删除" disabled={busy}
-                onClick={() => setOperation({ id: item.id, action: 'delete' })}><Trash2 size={15} aria-hidden="true" /></button>
+              <button type="button" className="text-button" aria-label={`删除「${title}」`} title="删除" disabled={busy}
+                onClick={() => setOperation({ id: item.id, action: 'delete' })}>删除</button>
             </li>;
           })}
         </ul> : <p className="assistant-muted">这家门店还没有历史会话。</p>}

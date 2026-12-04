@@ -331,7 +331,7 @@ export function downloadTemplate() {
   downloadWorkbook('小店参谋-订单导入模板.xlsx', [], true);
 }
 
-export function downloadExample(example: 'orders' | 'ticket') {
+export const downloadExample = typeof __SHOP_ADVISOR_CLEAN__ !== 'undefined' && __SHOP_ADVISOR_CLEAN__ ? undefined : (example: 'orders' | 'ticket') => {
   const priorOrders = [51, 56, 62, 53, 56, 61, 61];
   const fewer = [43, 48, 57, 45, 52, 55, 52];
   const rows = Array.from({ length: 14 }, (_, index) => {
@@ -351,4 +351,4 @@ export function downloadExample(example: 'orders' | 'ticket') {
   }).flat();
   if (example === 'orders') downloadWorkbook('示例-订单量下滑.xlsx', rows);
   else download('示例-客单价下滑.csv', new Blob(['\uFEFF', [headers, ...rows].map((row) => row.join(',')).join('\r\n')], { type: 'text/csv;charset=utf-8' }));
-}
+};

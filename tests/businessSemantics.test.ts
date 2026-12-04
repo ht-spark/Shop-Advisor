@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -44,6 +44,10 @@ test('看板库恢复旧版名称和订单来源，分别绑定每张看板的�
   assert.equal(next.boards[1].datasetId, undefined);
   assert.equal(next.boards[1].plan?.channel, '外卖');
   assert.deepEqual(storeBoards(next, 'store-b', bindings, demo.store.id), { presetDatasetId: 'file-preset-b', boards: [] });
+  const mixed = { ...next, presetsByStore: { 'store-b': 'file-a' }, boards: [...next.boards, { id: 'mixed', name: 'B 店看板', storeId: 'store-b', datasetId: 'file-a' }] };
+  assert.deepEqual(storeBoards(mixed, 'store-b', bindings, demo.store.id), {
+    presetDatasetId: undefined, boards: [{ id: 'mixed', name: 'B 店看板', storeId: 'store-b', datasetId: undefined }],
+  });
   assert.deepEqual(storeBoards(next, demo.store.id, bindings, demo.store.id).boards.map(({ id }) => id), ['b']);
   assert.throws(() => link('a', 'file-preset-b', 'store-b'), /不属于当前门店/);
   assert.throws(() => link(defaultBoard, 'file-a', 'store-b'), /不属于当前门店/);
@@ -120,6 +124,145 @@ function evidence(taskId: string, snapshot: SemanticSnapshot) {
   return { taskId, contextId: snapshot.id, datasetId: snapshot.context.datasetId, title: '营收下滑复核', evidence: ['店主确认库存正常，并核对过平台停单记录。'] };
 }
 
+test('记忆管理：旧条目迁移、版本校验和恢复', async (t) => {
+  const root = await testDirectory(t);
+  const path = join(root, 'business-semantics.sqlite');
+  const dataset = demoDataset('orders');
+  const original = createSemantics(path);
+  const store = original.workspace('demo', dataset.id).store!;
+  original.close();
+  const legacy = new DatabaseSync(path);
+  const entry = { id: randomUUID(), storeId: store.id, version: 1, updatedAt: '2026-11-20T01:00:00Z',
+    kind: 'fact', title: '招牌产品', description: '主打产品为蜜桃拿铁。', status: 'enabled', verified: true };
+  legacy.prepare('INSERT INTO agent_memories VALUES (?, ?, ?)').run(entry.id, store.id, JSON.stringify(entry));
+  legacy.prepare('INSERT INTO semantic_revisions VALUES (?, ?, ?)').run(entry.id, 1, JSON.stringify(entry));
+  legacy.exec('PRAGMA user_version = 6');
+  legacy.close();
+
+  const db = createSemantics(path);
+  t.after(() => db.close());
+  const directory = join(root, 'memory', 'demo', store.id);
+  const first = db.workspace('demo', dataset.id).entries.find(({ id }) => id === entry.id)!;
+  assert.equal(first.description, entry.description);
+  assert.doesNotMatch(await readFile(join(directory, 'MEMORY.md'), 'utf8'), /蜜桃拿铁/);
+  const next = db.saveEntry(store.id, { ...first, description: '主打产品为橙香拿铁。' }, first.id, first.version);
+  await writeFile(join(directory, 'facts', entry.id, 'v2.md'), '损坏文件');
+  assert.equal(db.workspace('demo', dataset.id).entries.find(({ id }) => id === entry.id)?.unavailable, true);
+  const restored = db.saveEntry(store.id, next, next.id, next.version, 1);
+  assert.equal(restored.description, entry.description);
+  assert.match(await readFile(join(directory, 'facts', entry.id, 'v3.md'), 'utf8'), /蜜桃拿铁/);
+});
+
+test('业务背景条目删除：停止匹配，保留历史并按门店恢复', (t) => {
+  const db = openDatabase(t, false);
+  const dataset = demoDataset('orders');
+  const store = db.workspace('demo', dataset.id).store!;
+  const other = db.saveStore({ name: store.name, scope: 'demo', timeZone: 'Asia/Shanghai' });
+  const knowledge: EntryInput = { kind: 'knowledge', title: '会员表现', description: '本店用会员表现指订单量。', target: 'orders', status: 'enabled' };
+  const metric: EntryInput = { kind: 'metric_definition', title: '会员占比', description: '会员有效订单数除以总订单数。', unit: '%', dataFields: '会员标记、订单号', status: 'enabled' };
+  const channel: EntryInput = { ...ownerChannel, title: '蓝标渠道', alias: '蓝标渠道' };
+  const entries = [channel, knowledge, metric].map((entry) => db.saveEntry(store.id, entry));
+  const otherEntries = [channel, knowledge, metric].map((entry) => db.saveEntry(other.id, entry));
+  const context = makeContext(dataset, 7, 'revenue');
+  const resolve = () => db.resolve({ taskId: randomUUID(), dataset, context, expression: '会员表现、会员占比、蓝标渠道', explicit: false });
+  const before = resolve();
+  assert.equal(before.context.metric, 'orders');
+  assert.equal(before.context.filters.channel, '外卖');
+  assert.deepEqual(new Set(before.entries.map(({ entry }) => entry.id)), new Set(entries.map(({ id }) => id)));
+  const deleted = entries.map((entry) => {
+    const remove = { storeId: store.id, id: entry.id, version: entry.version, operation: 'delete' as const };
+    assert.throws(() => db.changeBackgroundStatus({ ...remove, storeId: other.id }), /找不到本店/);
+    const updated = db.changeBackgroundStatus(remove);
+    assert.ok(updated.deletedAt);
+    assert.throws(() => db.changeBackgroundStatus(remove), /已有新版/);
+    assert.equal(db.history(store.id, entry.id).at(-1)?.description, entry.description);
+    return updated;
+  });
+  const after = resolve();
+  assert.equal(after.context.metric, 'revenue');
+  assert.equal(after.context.filters.channel, context.filters.channel);
+  assert.deepEqual(after.entries, []);
+  assert.deepEqual(profileRules(deleted, context.current).channels, []);
+  assert.equal(db.workspace('demo', undefined, other.id).entries.filter(({ deletedAt }) => !deletedAt).length, otherEntries.length);
+  const replacement = db.saveEntry(store.id, metric);
+  const restore = (entry: SemanticEntry) => db.changeBackgroundStatus({ storeId: store.id, id: entry.id, version: entry.version, operation: 'restore' });
+  assert.throws(() => restore(deleted[2]), /同名指标口径/);
+  db.changeBackgroundStatus({ storeId: store.id, id: replacement.id, version: replacement.version, operation: 'delete' });
+  for (const entry of deleted) assert.equal(restore(entry).deletedAt, undefined);
+  assert.deepEqual(new Set(resolve().entries.map(({ entry }) => entry.id)), new Set(entries.map(({ id }) => id)));
+});
+
+test('记忆管理：删除后停止召回，保留历史并可恢复', (t) => {
+  const db = openDatabase(t, false);
+  const dataset = demoDataset('orders');
+  const store = db.workspace('demo', dataset.id).store!;
+  const other = db.saveStore({ name: store.name, scope: 'demo', timeZone: 'Asia/Shanghai' });
+  const context = makeContext(dataset, 7, 'revenue');
+  const input = { roundId: randomUUID(), title: '分析偏好', message: '确认周末要单独比较。', evidence: [] };
+  db.queueMemory(randomUUID(), dataset, context, input);
+  db.organizeExplicit(store.id);
+  const original = db.memoryOverview('demo', store.id).core[0].entry;
+  const remove = { storeId: store.id, id: original.id, version: original.version, operation: 'delete' as const };
+  assert.throws(() => db.changeMemoryStatus({ ...remove, storeId: other.id }), /找不到本店/);
+  const deleted = db.changeMemoryStatus(remove);
+  assert.ok(deleted.deletedAt);
+  assert.throws(() => db.changeMemoryStatus(remove), /已有新版/);
+  db.queueMemory(randomUUID(), dataset, context, { ...input, roundId: randomUUID() });
+  db.organizeExplicit(store.id);
+  assert.equal(db.memoryOverview('demo', store.id).recent.length, 0);
+  assert.deepEqual(db.resolve({ taskId: randomUUID(), dataset, context }).memories, []);
+  assert.equal(db.history(store.id, original.id).at(-1)?.description, original.description);
+  const restored = db.changeMemoryStatus({ ...remove, version: deleted.version, operation: 'restore' });
+  assert.equal(restored.deletedAt, undefined);
+  assert.equal(db.memoryOverview('demo', store.id).core[0].entry.id, original.id);
+});
+
+test('记忆管理：仅总结会话偏好，跨会话去重并按门店隔离', async (t) => {
+  const path = join(await testDirectory(t), 'business-semantics.sqlite');
+  let db = createSemantics(path);
+  const dataset = demoDataset('orders');
+  const store = db.workspace('demo', dataset.id).store!;
+  const another = db.saveStore({ name: store.name, scope: 'demo', timeZone: 'Asia/Shanghai' });
+  const business = db.saveStore({ name: store.name, scope: 'business', timeZone: 'Asia/Shanghai' });
+  const context = makeContext(dataset, 7, 'revenue', { channel: '外卖', timeSlot: '' });
+  const pref = { roundId: randomUUID(), title: '分析偏好', message: '确认周末要单独比较。', evidence: [] };
+  const taskId = randomUUID();
+  assert.equal(db.queueMemory(taskId, dataset, context, pref), db.queueMemory(taskId, dataset, context, pref));
+  db.close();
+  db = createSemantics(path);
+  t.after(() => db.close());
+  db.organizeExplicit(store.id);
+  db.queueMemory(randomUUID(), dataset, context, { ...pref, roundId: randomUUID() });
+  db.organizeExplicit(store.id);
+  const core = db.memoryOverview('demo', store.id).core;
+  assert.equal(core.length, 1);
+  assert.equal(core[0].entry.sources?.length, 2);
+  const fact: EntryInput = { kind: 'fact', title: '主打产品', description: '轻轻茉莉', status: 'enabled', verified: true };
+  db.saveEntry(store.id, fact);
+  db.saveEntry(store.id, { ...fact, kind: 'constraint' });
+  for (const message of ['确认本店主打产品是轻轻茉莉。', '请记住本店主打产品是轻轻茉莉。', '今天分析外卖订单。']) {
+    assert.equal(db.queueMemory(randomUUID(), dataset, context, { ...pref, roundId: randomUUID(), message }), undefined);
+  }
+  assert.throws(() => db.saveWorkspaceEntry(store.id, fact), /自动生成/);
+  const quote = '以后每次报告先展示渠道对比。';
+  db.queueMemory(randomUUID(), dataset, context, { ...pref, roundId: randomUUID(), message: quote });
+  const [pending] = db.memoryPending(store.id);
+  db.publishMemory(pending, [
+    { input: { ...fact, preference: true }, quote: fact.description, confirmed: true },
+    { input: { ...fact, kind: 'event', preference: true }, quote, confirmed: true },
+    { input: { ...fact, title: '优先展示渠道对比', description: quote, preference: true }, quote, confirmed: true },
+  ]);
+  const query = () => db.resolve({ taskId: randomUUID(), dataset, context, expression: '这段时间的营业额' });
+  const used = query().memories!;
+  assert.deepEqual(new Set(used.map(({ entry }) => entry.title)), new Set(['周末单独比较', '优先展示渠道对比']));
+  assert.ok(query().entries.some(({ entry }) => entry.kind === 'constraint' && entry.title === '主打产品'));
+  for (const other of [another, business]) assert.deepEqual(db.memoryOverview(other.scope, other.id).core, []);
+  const preferred = core[0].entry;
+  db.saveEntry(store.id, { ...preferred, status: 'disabled', description: db.history(store.id, preferred.id)[0].description }, preferred.id, preferred.version);
+  assert.ok(!query().memories!.some(({ entry }) => entry.id === preferred.id));
+  assert.ok(used.some(({ entry }) => entry.id === preferred.id && entry.version === preferred.version));
+});
+
 test('门店自定义指标口径可保存、修订和停用，按门店与提问召回', (t) => {
   const db = openDatabase(t);
   const dataset = demoDataset('orders');
@@ -170,6 +313,10 @@ test('空门店只使用店主设置，同名门店的档案、知识与口径�
   db.saveEntry(first.store!.id, { kind: 'knowledge', title: '杯数', target: 'orders', status: 'enabled', description: '本店指有效订单量。' });
   db.saveEntry(first.store!.id, { kind: 'metric_definition', title: '会员转化', description: '会员有效订单数除以总订单数。', unit: '%', dataFields: '会员标记、订单号', status: 'enabled' });
   assert.deepEqual(db.workspace('demo', otherDataset.id).entries, []);
+  const otherWorkspace = db.workspace('demo', dataset.id, other.id, 'background');
+  assert.equal(otherWorkspace.store?.id, other.id);
+  assert.equal(otherWorkspace.binding, undefined);
+  assert.deepEqual(otherWorkspace.entries, []);
   const expression = '下午茶时段平台外送的杯数和会员转化';
   const taskId = randomUUID();
   const local = db.resolve({ taskId, dataset, context, expression });
@@ -321,7 +468,7 @@ test('模拟工具失败保留汇总，重试沿用原条件和原版本', (t) =
   assert.deepEqual(retried.summary, report.summary);
 });
 
-test('确认、修正和恢复跨重启保留，事件只在相符场景与日期召回', async (t) => {
+test('旧事件历史跨重启保留，退出记忆管理和新分析', async (t) => {
   const path = join(await testDirectory(t), 'business-semantics.sqlite');
   const dataset = demoDataset('orders');
   const context = makeContext(dataset, 7, 'revenue');
@@ -343,19 +490,13 @@ test('确认、修正和恢复跨重启保留，事件只在相符场景与日�
 
   const db = createSemantics(path);
   t.after(() => db.close());
-  const read = (data = dataset, base = context) => db.resolveDemo({ taskId: randomUUID(), dataset: data, context: base }).entries.find(({ entry }) => entry.id === draft.id);
-  const recalled = read()!;
-  assert.deepEqual(recalled.intersections?.current, { start: '2026-11-21', end: '2026-11-22' });
-  const otherScene = demoDataset('channel');
-  assert.equal(read(otherScene, makeContext(otherScene, 7, 'revenue')), undefined);
-  assert.equal(read(dataset, makeContext(dataset, { start: '2026-11-06', end: '2026-11-12' }, 'revenue')), undefined);
-  assert.throws(() => db.saveEntry(draft.storeId, pending, pending.id, pending.version), (error) => error instanceof SemanticError && error.status === 409);
-  const disabled = db.saveEntry(draft.storeId, { ...active, status: 'disabled' }, active.id, active.version);
-  assert.equal(read(), undefined);
-  const restored = db.saveEntry(draft.storeId, disabled, active.id, disabled.version, active.version);
-  assert.equal(read()?.entry.version, restored.version);
-  assert.equal(recalled.entry.version, active.version);
-  assert.ok(db.history(draft.storeId, draft.id).length >= 4);
+  const snapshotAfter = db.resolveDemo({ taskId: randomUUID(), dataset, context });
+  assert.ok(!snapshotAfter.entries.some(({ entry }) => entry.id === draft.id));
+  assert.ok(!snapshotAfter.memories?.some(({ entry }) => entry.id === draft.id));
+  assert.ok(!db.workspace('demo', dataset.id, draft.storeId, 'memory').entries.some(({ id }) => id === draft.id));
+  assert.ok(!db.workspace('demo', dataset.id, draft.storeId, 'background').entries.some(({ id }) => id === draft.id));
+  assert.equal(db.history(draft.storeId, draft.id)[0].version, active.version);
+  assert.equal(db.history(draft.storeId, draft.id).at(-1)?.description, pending.description);
 });
 
 async function listen(server: Server, t: TestContext) {
@@ -368,6 +509,35 @@ async function listen(server: Server, t: TestContext) {
 }
 type ToolRequest = { name: string; args: object };
 
+test('业务背景删除接口可删除并恢复已停用的门店术语', async (t) => {
+  const root = await testDirectory(t);
+  const handler = createPiHandler(undefined, root);
+  const host = await listen(createServer((request, response) => {
+    void handler(request, response, () => response.writeHead(404).end());
+  }), t);
+  const headers = { 'Content-Type': 'application/json', 'X-Shop-Client': randomUUID() };
+  async function post(action: string, body: object) {
+    const response = await fetch(host + '/api/semantics/' + action, {
+      method: 'POST', headers, body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 200, action);
+    assert.match(response.headers.get('content-type') ?? '', /application\/json/);
+    return (await response.json()).value;
+  }
+  const store = await post('store', { scope: 'demo', name: '删除接口测试门店', timeZone: 'Asia/Shanghai' });
+  const entry: SemanticEntry = await post('entry', { storeId: store.id, input: {
+    kind: 'knowledge', title: '主打产品', description: '测试术语', status: 'disabled',
+  } });
+  const key = { storeId: store.id, id: entry.id };
+  const deleted: SemanticEntry = await post('background-status', { ...key, version: entry.version, operation: 'delete' });
+  assert.ok(deleted.deletedAt);
+  const workspace = await post('workspace', { scope: 'demo', storeId: store.id, view: 'background' });
+  assert.equal(workspace.entries.find((item: SemanticEntry) => item.id === entry.id)?.deletedAt, deleted.deletedAt);
+  const restored: SemanticEntry = await post('background-status', { ...key, version: deleted.version, operation: 'restore' });
+  assert.equal(restored.deletedAt, undefined);
+  assert.equal(restored.status, 'disabled');
+});
+
 function assistantChunks(id: string, content: string | ToolRequest | ToolRequest[]) {
   const delta = typeof content === 'string' ? { content }
     : { tool_calls: [content].flat().map(({ name, args }, index) => ({
@@ -377,6 +547,55 @@ function assistantChunks(id: string, content: string | ToolRequest | ToolRequest
     .map((choice) => `data: ${JSON.stringify({ id, object: 'chat.completion.chunk', created: 1795870000, model: 'test-local', choices: [{ index: 0, ...choice }] })}\n\n`)
     .join('') + 'data: [DONE]\n\n';
 }
+
+test('分析输入框同时提供经营工具和原生工具，并恢复工具记录', async (t) => {
+  const root = await testDirectory(t);
+  let sawIntegratedTools = false;
+  let sawRestoredResult = false;
+  let nextTool = true;
+  const endpoint = await listen(createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const payload = JSON.parse(Buffer.concat(chunks).toString());
+    const names = new Set(payload.tools?.map((tool: { function: { name: string } }) => tool.function.name));
+    sawIntegratedTools ||= ['read', 'write', 'ask_user', 'query_metrics', 'codemode', 'tool_search'].every((name) => names.has(name));
+    let reply: string | ToolRequest = '读取完成。';
+    if (nextTool) {
+      nextTool = false;
+      const user = payload.messages.findLast((message: { role: string }) => message.role === 'user');
+      const path = JSON.stringify(user?.content ?? '').match(/uploads\/[a-f0-9-]+\/1-fixture\.txt/)?.[0] ?? '';
+      reply = { name: 'read', args: { path } };
+    } else if (JSON.stringify(payload.messages).includes('在重启后继续')) {
+      sawRestoredResult = payload.messages.some((message: { role: string; content: unknown }) =>
+        message.role === 'tool' && JSON.stringify(message.content).includes('fixture-native-result'));
+    }
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    response.end(assistantChunks(randomUUID(), reply));
+  }), t);
+  async function service() {
+    const handler = createPiHandler(undefined, root);
+    const host = await listen(createServer((req, res) => { void handler(req, res, () => res.writeHead(404).end()); }), t);
+    const headers = { 'Content-Type': 'application/json', 'X-Shop-Client': randomUUID() };
+    return (action: string, body: object) => fetch(host + '/api/pi/' + action, { method: 'POST', headers, body: JSON.stringify(body) });
+  }
+  const post = await service();
+  const saved = await post('save-model', { endpoint, model: 'test-local', protocol: 'openai-completions' });
+  const { models } = await saved.json();
+  const modelId = models.find((entry: { endpoint: string }) => entry.endpoint === endpoint).id;
+  const dataset = demoDataset('orders');
+  const body = { id: randomUUID(), taskId: randomUUID(), modelId, dataset, context: makeContext(dataset, 7, 'revenue') };
+  const first = await post('chat', { ...body, prompt: '读取上传的测试文件', attachments: [{ name: 'fixture.txt', text: 'fixture-native-result' }] });
+  const events: PiEvent[] = (await first.text()).trim().split('\n').map((line) => JSON.parse(line));
+  assert.ok(sawIntegratedTools);
+  assert.ok(events.some((event) => event.type === 'call' && event.call.tool === 'read' && event.call.status === 'ok'
+    && JSON.stringify(event.call.output).includes('fixture-native-result')), JSON.stringify(events));
+  const reopened = await service();
+  const second = await reopened('chat', { ...body, prompt: '在重启后继续', attachments: [] });
+  assert.match(await second.text(), /读取完成/);
+  assert.ok(sawRestoredResult);
+  const help = await reopened('chat', { ...body, prompt: '/help', attachments: [] });
+  assert.ok((await help.text()).includes('/compact'));
+});
 
 test('Pi 只收到所选门店的背景，并拒绝另一门店上传的 Excel', async (t) => {
   const root = await testDirectory(t);
@@ -397,8 +616,13 @@ test('Pi 只收到所选门店的背景，并拒绝另一门店上传的 Excel',
   const { value: { stores: [first] } } = await seed.json();
   const second = (await (await post('/api/semantics/store', { scope: 'demo', name: first.name, timeZone: 'Asia/Shanghai' })).json()).value;
   for (const [store, description] of [[first, 'only-store-A'], [second, 'only-store-B']]) {
-    assert.ok((await post('/api/semantics/entry', { storeId: store.id, input: { kind: 'knowledge', title: '内部术语', description, status: 'enabled' } })).ok);
+    assert.ok((await post('/api/semantics/entry', { storeId: store.id, input: { kind: 'knowledge', title: '内部术语', description, status: 'enabled', verified: false } })).ok);
   }
+  const pending = await post('/api/semantics/entry', { storeId: second.id, input: {
+    kind: 'constraint', title: '尚未启用的配置', description: 'inactive-background', status: 'pending',
+  } });
+  assert.ok(pending.ok);
+  assert.equal((await pending.json()).value.status, 'disabled');
   const config = await post('/api/pi/save-model', { endpoint: model, model: 'test-local', protocol: 'openai-completions' });
   const { models } = await config.json();
   const modelId = models.find((item: { endpoint: string }) => item.endpoint === model).id;
@@ -421,7 +645,8 @@ test('Pi 只收到所选门店的背景，并拒绝另一门店上传的 Excel',
   assert.match(await sameStore.text(), /已查看当前门店资料/);
   assert.equal(received.length, 1);
   assert.match(received[0], /only-store-B/);
-  assert.doesNotMatch(received[0], /only-store-A/);
+  assert.match(received[0], /直接用于回答和分析/);
+  assert.doesNotMatch(received[0], /only-store-A|inactive-background|verified/);
 });
 
 test('原生工作区启动官方界面，调用模型和内置文件工具并保存会话', { timeout: 15_000 }, async (t) => {
@@ -695,7 +920,7 @@ test('看板与 Pi 的汇总一致，启用经验后 Pi 首项实际调用提前
   const before = await run(dataset);
   assert.equal(before.report.calls.find((call) => call.tool === 'query_breakdown')?.input.dimension, 'time_slot');
   const subject = await run(original);
-  const source = await semantic('evolution-round', { taskId: subject.taskId, roundId: subject.roundId });
+  const source = await semantic('evolution-round', { storeId: store.id, taskId: subject.taskId, roundId: subject.roundId });
   const feedback = await semantic('feedback', { requestId: randomUUID(), expectedVersion: 0, taskId: subject.taskId, roundId: subject.roundId, targetId: subject.roundId,
     content: { kind: 'diagnosis', verdict: 'corrected', owner: { fact: '库存正常，外卖曾暂停。', basis: '店主已核对接单记录。' }, evidenceIds: [source.evidence[0].id], dimension: 'channel' } });
   const draft = await semantic('generate-experience', { id: feedback.id, version: feedback.version, modelId });
@@ -719,7 +944,7 @@ test('看板与 Pi 的汇总一致，启用经验后 Pi 首项实际调用提前
     assert.ok(started !== -1 && ended > started);
   }
   assert.equal(breakdowns[1].experience, undefined);
-  const evidenceOfUse = await semantic('evolution-round', { taskId: after.taskId, roundId: after.roundId });
+  const evidenceOfUse = await semantic('evolution-round', { storeId: store.id, taskId: after.taskId, roundId: after.roundId });
   assert.equal(evidenceOfUse.uses[0].status, 'adopted');
   assert.equal(evidenceOfUse.uses[0].relatedId, first?.id);
   assert.equal(breakdowns[1].input.dimension, 'channel');
@@ -983,12 +1208,11 @@ test('全局助手草稿按门店锁定，冲突整批回退，回执可重复�
   const source = { sessionId, messageId: randomUUID(), label: '店主说明', excerpt: '下午茶 14:00–17:00，平台外送就是外卖' };
   const target = { scope: 'demo' as const, storeId };
   const original = db.saveEntry(storeId, { ...ownerSlots[2], startTime: '13:30' });
-  const event = { ...eventInput(), start: makeContext(demo, 7, 'orders').current.start,
-    end: makeContext(demo, 7, 'orders').current.start, status: 'enabled' as const };
+  const constraint = { kind: 'constraint', title: '主打产品', description: '轻轻茉莉', status: 'enabled' } as const;
   let draft = db.assistant.propose(client, sessionId, target, [
     { input: ownerSlots[2], sources: [source] },
     { input: ownerChannel, sources: [source] },
-    { input: event, sources: [source] },
+    { input: constraint, sources: [source] },
     { input: { kind: 'metric_definition', title: '套餐销量', description: '套餐明细的数量求和', unit: '份', dataFields: '商品类型、数量' }, sources: [source] },
   ]);
   assert.equal(draft.items[0].current?.id, original.id);
@@ -1022,14 +1246,14 @@ test('全局助手草稿按门店锁定，冲突整批回退，回执可重复�
   assert.equal(analysisAfter.context.filters.timeSlot, 'afternoon');
   assert.equal(analysisAfter.context.filters.channel, '外卖');
   assert.equal(analysisAfter.context.rules?.slots.afternoon?.start, 840);
-  assert.ok(analysisAfter.entries.some(({ entry }) => entry.title === event.title));
+  assert.ok(analysisAfter.entries.some(({ entry }) => entry.title === constraint.title));
 
   const newSession = randomUUID();
   const newSource = { ...source, sessionId: newSession };
   const newTarget = { scope: 'business' as const, name: '未导入订单的门店', timeZone: 'Asia/Shanghai' };
   const newDraft = db.assistant.propose(client, newSession, newTarget, [
     { input: ownerChannel, sources: [newSource] },
-    { input: { kind: 'event', title: '暂停下午茶' }, questions: ['暂停的具体日期是哪天？'], sources: [newSource] },
+    { input: { kind: 'slot', title: '晚间' }, questions: ['晚间时段几点开始？'], sources: [newSource] },
   ]);
   const newRequest = { id: newDraft.id, sessionId: newSession, version: newDraft.version, selected: newDraft.items.map(({ id }) => id), requestId: randomUUID() };
   assert.throws(() => db.assistant.confirm(client, newRequest), /需要先核对/);
@@ -1040,7 +1264,7 @@ test('全局助手草稿按门店锁定，冲突整批回退，回执可重复�
   assert.deepEqual(db.assistant.state(client, newSession).draft?.target, { scope: 'business', storeId: partial.store.id });
   assert.equal(db.assistant.state(client, newSession).draft?.items.length, 1);
   const continued = db.assistant.propose(client, newSession, { scope: 'business', storeId: partial.store.id },
-    [{ input: { ...event, title: '暂停下午茶' }, sources: [newSource] }], newDraft.id);
+    [{ input: ownerSlots[3], sources: [newSource] }], newDraft.id);
   assert.equal(continued.items.length, 1);
   assert.equal(continued.items[0].issue, undefined);
   assert.equal(continued.items[0].questions, undefined);
@@ -1092,12 +1316,12 @@ test('全局助手自动处理填写与功能问答，保留草稿直至删除�
       content = { name: 'draft_business_background', args: { items: [
         { kind: 'slot', title: '下午茶时段', description: '营业手册说明', target: 'afternoon', startTime: '14:00', endTime: '17:00',
           sources: [{ id: excerptId, excerpt: '14:00–17:00' }] },
-        { kind: 'event', title: '外卖暂停', description: '外卖暂停', target: '外卖暂停', channel: '外卖', questions: ['哪一天？'],
-          sources: [{ id: user.current.id, excerpt: '外卖暂停' }] },
+        { kind: 'channel', title: '外送', description: '平台渠道别名', alias: '外送', questions: ['对应哪个渠道？'],
+          sources: [{ id: user.current.id, excerpt: '外送' }] },
       ] } };
     } else if (turns === 3) {
-      assert.match(JSON.stringify(body.messages.findLast(({ role }: { role: string }) => role === 'tool').content), /哪一天/);
-      content = { name: 'ask_user', args: { question: '外卖暂停是哪一天，几点开始和结束？' } };
+      assert.match(JSON.stringify(body.messages.findLast(({ role }: { role: string }) => role === 'tool').content), /对应哪个渠道/);
+      content = { name: 'ask_user', args: { question: '外送对应哪个渠道？' } };
     } else {
       assert.equal(user.current.text, '如何配置模型？');
       assert.deepEqual(user.catalog, []);
@@ -1128,16 +1352,16 @@ test('全局助手自动处理填写与功能问答，保留草稿直至删除�
   const { models } = await (await post('pi/save-model', { endpoint: model, model: 'test-local', protocol: 'openai-completions' })).json();
   const modelId = models.find((item: { endpoint: string }) => item.endpoint === model).id;
   const messageId = randomUUID();
-  const prompt = '整理一下，外卖暂停也要记录';
+  const prompt = '整理营业手册，外送也是我们用到的渠道别名';
   const file = { name: '手册.md', text: '下午茶为 14:00–17:00。', truncated: true };
   const events = await stream({ mode: 'auto', modelId, target, messageId, prompt, attachments: [file] });
   const done = events.at(-1);
   assert.equal(done.type, 'done', JSON.stringify(events));
   assert.equal(turns, 3);
   assert.ok(events.some(({ type, message }) => type === 'notice' && message.includes('已截取')));
-  assert.equal(done.question.question, '外卖暂停是哪一天，几点开始和结束？');
+  assert.equal(done.question.question, '外送对应哪个渠道？');
   assert.equal(done.draft.items[0].sources[0].label, '手册.md');
-  assert.match(done.draft.items[1].issue, /临时事件需要/);
+  assert.match(done.draft.items[1].issue, /别名和标准名称/);
   const help = await stream({ mode: 'auto', modelId, target, prompt: '如何配置模型？', draftId: done.draft.id,
     history: [{ id: messageId, author: 'user', text: prompt }], previousAttachments: [{ messageId, file }] });
   assert.equal(help.at(-1).mode, 'help');
@@ -1149,4 +1373,76 @@ test('全局助手自动处理填写与功能问答，保留草稿直至删除�
   assert.equal(directory.stores.some(({ name }: { name: string }) => name === '新开的店'), false);
   assert.ok((await post('semantics/assistant-delete-session', { sessionId })).ok);
   assert.deepEqual((await (await post('semantics/assistant-state', { sessionId })).json()).value, { draft: null, receipt: null });
+});
+
+test('进度监控按版本回看并只在有效确认后入库', async (t) => {
+  const path = join(await testDirectory(t), 'progress.sqlite');
+  let db = createSemantics(path);
+  configureTestStore(db);
+  const original = runRuleRound(db, 'orders');
+  const action = db.evolution.chooseAction(original.taskId, original.roundId, 'stockout');
+  const body = { storeId: action.context.storeId, taskId: original.taskId, roundId: original.roundId, actionId: action.id };
+  const at = (date: string) => new Date(date + 'T06:00:00Z');
+  let item = db.evolution.progress.start(body, at('2026-11-27'));
+  const identity = { id: item.id, storeId: item.storeId, actionId: action.id };
+  assert.equal(db.evolution.progress.start(body).id, item.id);
+  assert.throws(() => db.evolution.progress.confirm({ ...identity, reviewId: 'missing' }), /回看结果/);
+  db.evolution.progress.configure({ ...identity, frequency: 2, metric: 'orders', target: 39,
+    side: [{ name: '损耗', actual: 3, target: 2, operator: 'max' }] });
+  db.close();
+  db = createSemantics(path);
+  t.after(() => db.close());
+  const progress = db.evolution.progress;
+  progress.runDue(at('2026-11-29'));
+  progress.runDue(at('2026-11-29'));
+  item = progress.list(item.storeId)[0];
+  assert.equal(item.versions[0].reviews.length, 1);
+  assert.equal(item.versions[0].reviews[0].review?.evaluation, 'unmet');
+  assert.equal(item.versions[0].nextDate, '2026-12-01');
+  item = progress.revise({ ...identity, plan: { title: '减少补货量', detail: '14 点前只补一小批。' }, change: '第一版损耗超限' });
+  const revised = item.versions[1];
+  assert.equal(item.activeId, action.id);
+  assert.throws(() => progress.start({ ...body, actionId: revised.action.id, executedOn: '2026-11-28' }, at('2026-11-29')), /晚于/);
+  item = progress.start({ ...body, actionId: revised.action.id, executedOn: '2026-11-29' }, at('2026-11-29'));
+  const next = { ...identity, actionId: revised.action.id };
+  progress.configure({ ...next, frequency: 2, metric: 'orders', target: 35 });
+  progress.runDue(at('2026-12-01'));
+  item = progress.list(item.storeId)[0];
+  const review = item.versions[1].reviews[0].review!;
+  assert.equal(review.evaluation, 'met');
+  assert.equal(review.observation.value, 41);
+  assert.equal(item.versions[0].reviews.length, 1);
+  item = progress.confirm({ ...next, reviewId: review.id, note: '已核对效果。' });
+  const entryId = item.versions[1].outcome?.entryId;
+  assert.ok(entryId);
+  assert.equal(progress.confirm({ ...next, reviewId: review.id }).versions[1].outcome?.entryId, entryId);
+  const entry = db.history(item.storeId, entryId)[0];
+  assert.equal(entry.status, 'enabled');
+  assert.equal(entry.source?.progressId, item.id);
+  assert.equal(entry.source?.actionId, revised.action.id);
+  const another = db.saveStore({ name: original.dataset.store.name, scope: 'business', timeZone: 'Asia/Shanghai' });
+  assert.deepEqual(progress.list(another.id), []);
+  assert.deepEqual(db.workspace(another.scope, undefined, another.id, 'experience').entries, []);
+  assert.equal(db.evolution.roundData(original.taskId, original.roundId, another.id), undefined);
+  assert.throws(() => progress.start({ ...body, storeId: another.id }), /不属于当前门店/);
+  assert.throws(() => progress.review({ ...next, storeId: another.id }), /找不到这条进度记录/);
+  assert.throws(() => progress.remove({ id: item.id, storeId: another.id }), /找不到这条进度记录/);
+  assert.equal(progress.list(item.storeId).length, 1);
+  const second = runRuleRound(db, 'orders');
+  const secondAction = db.evolution.chooseAction(second.taskId, second.roundId, 'stockout');
+  const secondBody = { storeId: item.storeId, taskId: second.taskId, roundId: second.roundId, actionId: secondAction.id };
+  const disposable = progress.start(secondBody, at('2026-11-27'));
+  assert.equal(progress.remove({ id: disposable.id, storeId: item.storeId }), null);
+  assert.equal(progress.remove({ id: disposable.id, storeId: item.storeId }), null);
+  progress.runDue(at('2026-12-03'));
+  const deleted = db.evolution.roundData(second.taskId, second.roundId, item.storeId)?.actions.find(({ id }) => id === secondAction.id);
+  assert.ok(deleted?.progressDeletedAt);
+  assert.equal(deleted.review, undefined);
+  assert.throws(() => progress.start(secondBody), /跟踪记录已删除/);
+  assert.deepEqual(progress.list(item.storeId).map(({ id }) => id), [item.id]);
+  progress.withdraw(next);
+  assert.equal(db.history(item.storeId, entryId)[0].status, 'disabled');
+  assert.equal(progress.remove({ id: item.id, storeId: item.storeId }), null);
+  assert.deepEqual(progress.list(item.storeId), []);
+  assert.equal(db.history(item.storeId, entryId)[0].id, entryId);
 });

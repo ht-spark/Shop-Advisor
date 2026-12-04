@@ -21,8 +21,8 @@ export function providerDefinition({ model, endpoint, protocol, vision, temperat
   }] };
 }
 
-export function createModelStore(projectRoot?: string) {
-  const directory = resolve(process.env.SHOP_ADVISOR_MODEL_DIR || join(projectRoot ?? homedir(), '.shop-advisor', 'models'));
+export function createModelStore(projectRoot?: string, privateDirectory?: string) {
+  const directory = resolve(privateDirectory ?? (process.env.SHOP_ADVISOR_MODEL_DIR || join(projectRoot ?? homedir(), '.shop-advisor', 'models')));
   const modelPath = (id: string) => join(directory, `${id}.json`);
   let changes = Promise.resolve();
 

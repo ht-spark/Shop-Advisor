@@ -15,7 +15,7 @@ try {
     .replaceAll('import.meta.resolve("@earendil-works/pi-coding-agent/rpc-entry")', JSON.stringify(import.meta.resolve('@earendil-works/pi-coding-agent/rpc-entry')));
   const path = join(directory, 'semantics.test.mjs');
   await writeFile(path, bundled);
-  const run = spawnSync(process.execPath, ['--test', path], { stdio: 'inherit',
+  const run = spawnSync(process.execPath, ['--test', ...process.argv.slice(2), path], { stdio: 'inherit',
     env: { ...process.env, SHOP_ADVISOR_MODEL_DIR: join(directory, 'models'), PI_CODING_AGENT_DIR: join(directory, 'agent'), PI_OFFLINE: '1' } });
   if (run.error) throw run.error;
   process.exitCode = run.status ?? 1;

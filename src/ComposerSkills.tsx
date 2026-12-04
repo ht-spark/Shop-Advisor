@@ -1,4 +1,4 @@
-import { ArrowLeft, BookOpen, Check, Settings2, Trash2, Upload } from 'lucide-react';
+import { ArrowLeft, BookOpen, Check, Settings2, Upload } from 'lucide-react';
 import { useId, useRef, useState } from 'react';
 import type { SkillInfo, UpdatePi } from './piApi';
 import { skillArchiveLimits, skillArchiveType } from './skillPackage';
@@ -90,8 +90,8 @@ export function ComposerSkills({ skills, selected, onSelect, updatePi, disabled,
           {skills.length > 0 && <ul className="composer-skill-list skill-management-list" aria-label="已导入的技能">
             {skills.map((skill) => <li key={skill.name}>
               <div className="skill-management-details"><strong>{skill.name}</strong><p className="form-caption">{skill.description}</p></div>
-              <button type="button" className="text-button button-icon composer-remove-skill" aria-label={`移除 ${skill.name}`} title={`移除 ${skill.name}`}
-                disabled={disabled || busy} onClick={() => void changeSkill({ name: skill.name })}><Trash2 size={15} aria-hidden="true" /></button>
+              <button type="button" className="text-button composer-remove-skill" aria-label={`移除 ${skill.name}`} title={`移除 ${skill.name}`}
+                disabled={disabled || busy} onClick={() => void changeSkill({ name: skill.name })}>移除</button>
             </li>)}
           </ul>}
         </> : <>

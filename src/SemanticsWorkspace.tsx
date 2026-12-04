@@ -1,22 +1,23 @@
 import type { ExperienceOperation, ExperienceUse, Feedback } from './evolution';
-import { ArrowLeft, ChevronDown, Clock3, Ellipsis, Plus, Search, Settings2, Store, Trash2, X } from 'lucide-react';
+import { ArrowLeft, ChevronDown, Clock3, Ellipsis, Plus, Search, Settings2, Store, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { OptionPicker, type PickerOption } from './OptionPicker';
 import { dimensions, formatRange, metrics, timeSlots, type Context, type Dataset } from './orders';
-import { entryKinds, entryStatuses, experienceKinds, experienceStatus, experienceStatuses, isEmptyStoreDataset, memoryKinds, profileKinds, type DataScope, type EntryInput, type EntryKind, type SemanticEntry, type SemanticStore, type SemanticWorkspace } from './semantics';
-import { bindDataset, changeExperience, changeStoreStatus, entryHistory, getExperienceDraft, getExperienceUses, getFeedbackHistory, getWorkspace, saveExperience, saveSemanticEntry, saveStore, scopeFor, SemanticRequestError } from './semanticsApi';
+import { entryKinds, entryStatuses, experienceKinds, experienceStatus, experienceStatuses, isConversationPreference, isEmptyStoreDataset, memoryKinds, profileKinds, type DataScope, type EntryInput, type EntryKind, type MemoryOverview, type SemanticEntry, type SemanticStore, type SemanticWorkspace } from './semantics';
+import { bindDataset, changeBackgroundStatus, changeExperience, changeMemoryStatus, changeStoreStatus, entryHistory, getExperienceDraft, getExperienceUses, getFeedbackHistory, getMemoryOverview, getWorkspace, organizeStoreMemory, saveExperience, saveSemanticEntry, saveStore, scopeFor, SemanticRequestError } from './semanticsApi';
 import { useAnchoredPopover } from './useAnchoredPopover';
 
 const knowledgeKinds: EntryKind[] = ['knowledge'];
-type Tab = 'profile' | 'knowledge' | 'metrics' | 'memory' | 'experience';
-const tabs: { id: Tab; label: string; kinds: EntryKind[] }[] = [
+type BackgroundTab = 'profile' | 'knowledge' | 'metrics';
+type Tab = BackgroundTab | 'memory' | 'experience';
+const tabs: { id: BackgroundTab; label: string; kinds: EntryKind[] }[] = [
   { id: 'profile', label: '门店档案', kinds: profileKinds },
   { id: 'knowledge', label: '行业知识', kinds: knowledgeKinds },
   { id: 'metrics', label: '指标口径', kinds: ['metric_definition'] },
-  { id: 'memory', label: '记忆管理', kinds: memoryKinds.filter((kind) => !experienceKinds.includes(kind)) },
 ];
+const memoryTab = { id: 'memory' as const, label: '记忆管理', kinds: ['fact'] as EntryKind[] };
 const experienceTab = { id: 'experience' as const, label: '经验库', kinds: experienceKinds };
-export type SemanticSelection = { tab?: Tab; entry?: string; taskId?: string; storeId?: string; scope?: DataScope; edit?: boolean; kind?: EntryKind; navigationId?: string; manageStore?: boolean };
+export type SemanticSelection = { tab?: Tab; entry?: string; entryVersion?: number; taskId?: string; storeId?: string; scope?: DataScope; edit?: boolean; kind?: EntryKind; navigationId?: string; manageStore?: boolean };
 type ShowTask = (id: string, roundId?: string, relatedId?: string) => boolean;
 type OnSave = (entry: EntryInput, current?: SemanticEntry, historyVersion?: number, conflict?: { id: string; version: number; merge: boolean }) => Promise<void>;
 const dateTime = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', dateStyle: 'medium', timeStyle: 'short' });
@@ -25,15 +26,16 @@ const dimensionOptions = Object.entries(dimensions).map(([value, label]) => ({ v
 const slotOptions = Object.entries(timeSlots).filter(([key]) => key !== 'other').map(([value, label]) => ({ value, label: label.split(' ')[0] }));
 const directions = [{ value: 'down', label: '下滑' }, { value: 'up', label: '上升' }];
 const statusOptions = [{ value: '', label: '全部状态' }, ...Object.entries(entryStatuses).map(([value, label]) => ({ value, label }))];
+const entryStatusOptions = [...statusOptions, { value: 'deleted', label: '已删除' }];
+const backgroundStatusOptions = entryStatusOptions.filter(({ value }) => value !== 'pending');
 const reviewStatusOptions = [{ value: '', label: '全部状态' }, ...(['pending', 'review', 'enabled', 'disabled', 'rejected', 'deleted'] as const)
   .map((value) => ({ value, label: experienceStatuses[value] }))];
-const scopeOptions: PickerOption<DataScope>[] = [{ value: 'demo', label: '演示数据' }, { value: 'business', label: '经营数据' }];
 const changeLabels: Record<ExperienceOperation, string> = { delete: '经验已删除。', restore: '经验已恢复。', reject: '经验已驳回。', reopen: '经验已移回审核列表。' };
 
-export function EntryEditor({ initial, current, kinds, title, submitLabel = '保存', save, close, revisionList, sealKind = false, showHistory = false, historyError, showTask, extra, reject }: {
+export function EntryEditor({ initial, current, kinds, title, submitLabel = '保存', save, close, revisionList, sealKind = false, showHistory = false, historyError, showTask, extra, reject, readOnly }: {
   initial: EntryInput; current?: SemanticEntry; kinds: EntryKind[]; title: string; submitLabel?: string;
   save: OnSave; close: () => void; revisionList?: SemanticEntry[]; sealKind?: boolean; showHistory?: boolean; historyError?: string; showTask?: ShowTask; extra?: ReactNode;
-  reject?: (entry: SemanticEntry) => Promise<void>;
+  reject?: (entry: SemanticEntry) => Promise<void>; readOnly?: boolean;
 }) {
   const [draft, setDraft] = useState(initial);
   const [original, setOriginal] = useState(current);
@@ -48,7 +50,7 @@ export function EntryEditor({ initial, current, kinds, title, submitLabel = '保
   const timed = ['event', 'schedule', 'slot'].includes(draft.kind);
   const experience = experienceKinds.includes(draft.kind);
   const pending = original?.status === 'pending';
-  const locked = Boolean(original?.deletedAt || original?.rejectedAt || original?.draftState === 'review');
+  const locked = Boolean(readOnly || original?.deletedAt || original?.rejectedAt || original?.draftState === 'review');
   const sourceFieldsLocked = Boolean(original?.draftState);
 
   useEffect(() => {
@@ -129,7 +131,7 @@ export function EntryEditor({ initial, current, kinds, title, submitLabel = '保
       <fieldset className="semantic-fields" disabled={saving || locked}>
         {!current && !sealKind && <OptionPicker label="类型" value={draft.kind} disabled={saving}
           options={kinds.map((kind) => ({ value: kind, label: entryKinds[kind] }))}
-          onChange={(kind) => { setValidateChoices(false); setDraft({ kind, title: '', description: '', status: draft.status }); }} />}
+          onChange={(kind) => { setValidateChoices(false); setDraft({ kind, title: draft.title, description: draft.description, verified: draft.verified, status: draft.status }); }} />}
         {field('title', metricDefinition ? '指标名称' : '名称', 'text', true)}
         {metricDefinition && field('unit', '单位', 'text', true)}
         <label className="field semantic-wide">{metricDefinition ? '计算口径' : '说明'}<textarea rows={3} value={draft.description} required maxLength={2000} onChange={(event) => sync('description', event.target.value)} /></label>
@@ -151,10 +153,17 @@ export function EntryEditor({ initial, current, kinds, title, submitLabel = '保
           <label className="semantic-check"><input type="checkbox" disabled={sourceFieldsLocked} checked={Boolean(draft.positive)} onChange={(event) => sync('positive', event.target.checked)} />正向经验</label>
         </>}
         {memory && <label className="semantic-check"><input type="checkbox" disabled={sourceFieldsLocked} checked={Boolean(draft.verified)} onChange={(event) => sync('verified', event.target.checked)} />店主已核实</label>}
+        {memory && !experience && <label className="field semantic-wide">主题标签
+          <input defaultValue={draft.tags?.join('、')} placeholder="多个标签用顿号分隔" maxLength={200}
+            onChange={(event) => sync('tags', event.target.value.split(/[、,，]/).map((value) => value.trim()).filter(Boolean))} />
+        </label>}
+        {draft.kind === 'fact' && <label className="semantic-check"><input type="checkbox" checked={Boolean(draft.preference)} onChange={(event) => sync('preference', event.target.checked)} />分析偏好</label>}
         {draft.kind === 'follow_up' && <label className="semantic-check"><input type="checkbox" checked={Boolean(draft.completed)} onChange={(event) => sync('completed', event.target.checked)} />已完成跟进</label>}
       </fieldset>
+      {original?.unavailable && <p role="status" className="form-error">这版记忆的正文不可用。可从历史版本恢复。</p>}
+      {!!original?.conflicts?.length && <p role="status">此条目与已启用记忆冲突。请对照来源核实，再确认是否启用。</p>}
       {metricDefinition && <p className="form-caption">保存后可供分析参考。看板仍使用内置指标计算。</p>}
-      {original?.deletedAt && <p className="form-caption">已删除。可在经验库恢复条目。</p>}
+      {original?.deletedAt && <p className="form-caption">已删除。可在「已删除」列表恢复条目。</p>}
       {!original?.deletedAt && original?.rejectedAt && <p className="form-caption">已驳回。可在经验库重新发起审核。</p>}
       {!original?.deletedAt && !original?.rejectedAt && pending && <p className="form-caption">{original?.draftState === 'review' ? '来源反馈已有更新。请在原轮次重新生成草稿。' : '核对依据、适用范围和下次用法后，可确认并启用。'}</p>}
       {experience && !!draft.constraints?.length && <p className="form-caption">适用经营约束 {draft.constraints.join('、')}</p>}
@@ -165,13 +174,13 @@ export function EntryEditor({ initial, current, kinds, title, submitLabel = '保
           {error.includes('不同做法') && <button type="button" className="button button-outline" disabled={saving} onClick={() => void submit({ ...draft, status: 'enabled' }, undefined, { id: latest.id, version: latest.version, merge: false })}>确认替换当前版本</button>}
         </div> : <button type="button" className="button button-outline" onClick={() => { setOriginal(latest); setLatest(undefined); setError(''); }}>使用新版为基础并保留我的修改</button>}
       </div>}
-      {original && (showHistory || (revisionList && revisionList.length > 1)) && <details className="semantic-revisions" open={showHistory || undefined}>
+      {original && (showHistory || original.unavailable || (revisionList && revisionList.length > 1)) && <details className="semantic-revisions" open={showHistory || undefined}>
         <summary><ChevronDown size={15} aria-hidden="true" />历史版本</summary>
         {revisionList ? <ul>{revisionList.map((version) => <li key={version.version}>
           <span>v{version.version} · {version.title} · {experience ? experienceStatuses[experienceStatus(version)] : entryStatuses[version.status]}</span>
-          <p>{dateTime.format(new Date(version.updatedAt))} · {version.description}</p>
+          <p>{dateTime.format(new Date(version.updatedAt))} · {version.unavailable ? '正文不可用' : version.description}</p>
           {version.kind === 'metric_definition' && <p>单位 {version.unit} · 所需数据 {version.dataFields}</p>}
-          {!locked && !version.deletedAt && !version.rejectedAt && original.version !== version.version && <button className="text-button" type="button" disabled={saving} onClick={() => { if (window.confirm(`将 v${version.version} 恢复为新版本？`)) void submit(draft, version.version); }}>恢复此版本</button>}
+          {!locked && !version.deletedAt && !version.rejectedAt && !readOnly && !version.unavailable && original.version !== version.version && <button className="text-button" type="button" disabled={saving} onClick={() => { if (window.confirm(`将 v${version.version} 恢复为新版本？`)) void submit(draft, version.version); }}>恢复此版本</button>}
         </li>)}</ul> : historyError ? <p className="form-error" role="alert">{historyError}</p> : <p role="status">正在读取历史版本…</p>}
       </details>}
       <div className="task-dialog-actions experience-editor-actions">
@@ -338,17 +347,19 @@ function StoreManager({ scope, stores, deletedStores, storeId, close, changed, r
 }
 
 function EntryProvenance({ entry, showTask, expanded }: { entry: SemanticEntry; showTask?: ShowTask; expanded?: boolean }) {
-  const [missingTask, setMissingTask] = useState(false);
+  const [missingTask, setMissingTask] = useState(0);
   const { source } = entry;
+  const sources = entry.sources ?? (source ? [source] : []);
   return <details className="semantic-source" open={expanded || undefined}>
     <summary><ChevronDown size={15} aria-hidden="true" />{source || entry.assistantSources?.length ? '来源与证据' : '条目详情'}</summary>
     <p>v{entry.version} · 更新于 {dateTime.format(new Date(entry.updatedAt))}</p>
-    {source ? <>
-      <p>来源 {source.title} · {source.datasetId}{source.feedbackVersion ? ` · 反馈 v${source.feedbackVersion}` : ''}</p>
-      {source.evidence.map((item, index) => <p key={index}>{item}</p>)}
-      {showTask && <button type="button" className="text-button" onClick={() => setMissingTask(!showTask(source.taskId, source.roundId))}>打开来源任务</button>}
-      {missingTask && <p role="status">来源任务已删除，仍可查看保留的证据。</p>}
-    </> : !entry.assistantSources?.length && <p>来源 {entry.origin === 'demo' ? '演示档案' : '店主维护'}</p>}
+    {sources.map((item, index) => <div key={`${item.taskId}-${item.roundId}-${index}`}>
+      <p>来源 {item.title}{item.feedbackVersion ? ` · 反馈 v${item.feedbackVersion}` : ''}</p>
+      {item.evidence.map((excerpt, i) => <p key={i}>{excerpt}</p>)}
+      {showTask && (missingTask === index + 1 ? <p role="status">来源任务不可打开，仍可查看保留的证据。</p>
+        : <button type="button" className="text-button" onClick={() => { if (!showTask(item.taskId, item.roundId)) setMissingTask(index + 1); }}>打开来源任务</button>)}
+    </div>)}
+    {!sources.length && !entry.assistantSources?.length && <p>来源 {entry.origin === 'demo' ? '演示档案' : '店主维护'}</p>}
     {entry.assistantSources?.length ? <><p>来源 全局助手</p>{entry.assistantSources.map(({ label, excerpt, location }, index) =>
       <p key={index}>{label}{location ? ` · ${location}` : ''} <q>{excerpt}</q></p>)}</> : null}
   </details>;
@@ -363,17 +374,19 @@ function EntryRow({ entry, edit, setStatus, manage, busy }: {
   const range = entry.start || entry.end ? `${entry.start ?? '不限'} 至 ${entry.end ?? '不限'}` : '';
   const time = entry.startTime && entry.endTime ? `${entry.startTime}–${entry.endTime}` : '';
   const memory = memoryKinds.includes(entry.kind);
+  const experience = experienceKinds.includes(entry.kind);
   const pending = entry.status === 'pending';
   const reviewState = experienceStatus(entry);
   const locked = reviewState === 'deleted' || reviewState === 'rejected' || reviewState === 'review';
-  const actionLabel = manage ? locked ? '查看' : pending ? '审核' : '编辑' : pending ? '查看并确认' : '编辑';
+  const preference = isConversationPreference(entry);
+  const actionLabel = locked || preference ? '查看' : pending ? experience ? '审核' : '查看并确认' : '编辑';
   const alias = (entry.kind === 'channel' || entry.kind === 'product') && entry.alias && entry.target ? `${entry.alias} → ${entry.target}` : '';
   const value = alias || time || (entry.kind === 'action' ? entry.alias : '');
   const label = alias && entry.alias === entry.title ? entryKinds[entry.kind] : entry.title;
   const metadata = [
-    (label !== entryKinds[entry.kind] || memory) && entryKinds[entry.kind],
-    manage && entry.metric && metrics[entry.metric],
-    manage && entry.dimension && `先查${dimensions[entry.dimension]}`,
+    preference ? '分析偏好' : (label !== entryKinds[entry.kind] || memory) && entryKinds[entry.kind],
+    experience && entry.metric && metrics[entry.metric],
+    experience && entry.dimension && `先查${dimensions[entry.dimension]}`,
     range && `${memory ? '适用' : '生效'} ${range}`, entry.channel, entry.exception && `例外 ${entry.exception}`, entry.completed && '已完成',
   ].filter(Boolean).join(' · ');
 
@@ -387,14 +400,16 @@ function EntryRow({ entry, edit, setStatus, manage, busy }: {
     <div className="semantic-row-body">
       <div className="semantic-row-heading">
         <h3>{label}{value && <span className="semantic-value">{value}</span>}</h3>
-        {(memory || entry.status !== 'enabled') && <span className="semantic-status" data-state={manage ? reviewState : entry.status}>{manage ? experienceStatuses[reviewState] : entryStatuses[entry.status]}</span>}
-        {memory && !manage && <span className="semantic-verification">{entry.verified ? '已核实' : '待核实'}</span>}
+        {(memory || entry.deletedAt || entry.status !== 'enabled') && <span className="semantic-status" data-state={reviewState}>
+          {experience ? experienceStatuses[reviewState] : entry.deletedAt ? '已删除' : entryStatuses[entry.status]}
+        </span>}
+        {memory && !experience && !entry.deletedAt && <span className="semantic-verification">{entry.verified ? '已核实' : '待核实'}</span>}
       </div>
       <p className="semantic-row-description">{entry.description}</p>
       {entry.kind === 'metric_definition'
         ? <p className="semantic-meta">单位 {entry.unit} · 所需数据 {entry.dataFields}</p>
         : metadata && <p className="semantic-meta">{metadata}</p>}
-      {manage && <p className="semantic-meta">v{entry.version}{entry.source && ` · 来源 ${entry.source.title}`}</p>}
+      {experience && <p className="semantic-meta">v{entry.version}{entry.source && ` · 来源 ${entry.source.title}`}</p>}
     </div>
     <div className="semantic-row-actions">
       <button type="button" className={pending && !locked ? 'button button-outline' : 'text-button'} aria-label={`${actionLabel}：${entry.title}`} disabled={busy} onClick={() => edit()}>
@@ -412,24 +427,25 @@ function EntryRow({ entry, edit, setStatus, manage, busy }: {
             event.currentTarget.querySelector('button')?.focus({ preventScroll: true });
           }}>
           {!entry.draftState && <button type="button" className="text-button" onClick={() => menuAction(() => edit(true))}>查看历史</button>}
-          {!pending && !locked && <button type="button" className={!manage && entry.status === 'enabled' ? 'text-button task-menu-delete' : 'text-button'}
+          {!pending && !locked && <button type="button" className={!experience && entry.status === 'enabled' ? 'text-button task-menu-delete' : 'text-button'}
             onClick={() => menuAction(() => setStatus(entry.status === 'enabled' ? 'disabled' : 'enabled'))}>
-            {entry.status === 'enabled' ? '停用' : manage ? '启用' : '恢复使用'}
+            {entry.status === 'enabled' ? '停用' : memory && !experience ? '恢复使用' : '启用'}
           </button>}
           {manage && <button type="button" className="text-button task-menu-delete"
-            onClick={() => menuAction(() => manage('delete'))}><Trash2 size={15} aria-hidden="true" />删除</button>}
+            onClick={() => menuAction(() => manage('delete'))}>删除</button>}
         </div>
       </>}
     </div>
   </article>;
 }
 
-function ExperienceDeleteDialog({ entry, close, remove }: { entry: SemanticEntry; close: () => void; remove: () => Promise<void> }) {
+function EntryDeleteDialog({ entry, close, remove }: { entry: SemanticEntry; close: () => void; remove: () => Promise<void> }) {
   const ref = useRef<HTMLDialogElement>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const title = useId();
   const description = useId();
+  const label = experienceKinds.includes(entry.kind) ? '经验' : memoryKinds.includes(entry.kind) ? '记忆' : entryKinds[entry.kind];
   useEffect(() => {
     const dialog = ref.current;
     dialog?.showModal();
@@ -446,8 +462,8 @@ function ExperienceDeleteDialog({ entry, close, remove }: { entry: SemanticEntry
   return <dialog ref={ref} className="task-dialog" aria-labelledby={title} aria-describedby={description}
     onCancel={(event) => { event.preventDefault(); if (!saving) close(); }}>
     <form onSubmit={(event) => void submit(event)}>
-      <h2 id={title}>删除经验？</h2>
-      <p id={description}>「{entry.title}」将移到已删除列表，后续分析会跳过这条经验。历史引用仍可查看。</p>
+      <h2 id={title}>删除{label}？</h2>
+      <p id={description}>「{entry.title}」将移到「已删除」列表，可在那里恢复。后续分析会跳过此条目，历史引用仍可查看。</p>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="task-dialog-actions">
         <button type="button" className="button button-outline" disabled={saving} onClick={close}>取消</button>
@@ -457,24 +473,28 @@ function ExperienceDeleteDialog({ entry, close, remove }: { entry: SemanticEntry
   </dialog>;
 }
 
-export default function SemanticsWorkspace({ dataset, selection, close, changed, showTask, sidebar, openExperience, revision, onStore, returnLabel = '返回分析' }: {
+export default function SemanticsWorkspace({ dataset, selection, close, changed, showTask, sidebar, openExperience, revision, modelId,
+  activeStore, storeOptions, selectStore, returnLabel = '返回分析' }: {
   dataset: Dataset; selection: SemanticSelection; close: () => void; changed: () => void; showTask: ShowTask; sidebar?: ReactNode;
   openExperience: (selection: SemanticSelection) => void;
-  revision?: number; onStore?: (store?: SemanticStore) => void; returnLabel?: string;
+  revision?: number; modelId?: string; returnLabel?: string;
+  activeStore?: SemanticStore; storeOptions: PickerOption<string>[]; selectStore: (id: string) => void;
 }) {
   const library = selection.tab === 'experience';
+  const memoryPage = selection.tab === 'memory';
   const datasetScope = scopeFor(dataset);
-  const [libraryScope, setLibraryScope] = useState<DataScope>(selection.scope ?? datasetScope);
-  const scope = library ? libraryScope : selection.scope ?? datasetScope;
-  const scopedDataset = scope === datasetScope ? dataset.id : scope === 'demo' ? 'demo-orders' : undefined;
-  const [tab, setTab] = useState<Tab>(selection.tab ?? 'profile');
-  const [storeId, setStoreId] = useState(selection.storeId ?? '');
+  const scope = activeStore?.scope ?? selection.scope ?? datasetScope;
+  const scopedDataset = activeStore && scope === datasetScope ? dataset.id : undefined;
+  const [backgroundTab, setBackgroundTab] = useState<BackgroundTab>(selection.tab === 'knowledge' || selection.tab === 'metrics' ? selection.tab : 'profile');
+  const storeId = activeStore?.id;
   const [workspace, setWorkspace] = useState<SemanticWorkspace>();
   const [refresh, setRefresh] = useState(0);
+  const [overview, setOverview] = useState<{ storeId: string; value: MemoryOverview }>();
+  const [organizing, setOrganizing] = useState(false);
   const [search, setSearch] = useState('');
   const [kind, setKind] = useState<string>(selection.kind ?? '');
   const [status, setStatus] = useState('');
-  const [editor, setEditor] = useState<{ entry?: SemanticEntry; versions?: SemanticEntry[]; history?: boolean; historyError?: string }>();
+  const [editor, setEditor] = useState<{ entry?: SemanticEntry; versions?: SemanticEntry[]; history?: boolean; historyError?: string; readOnly?: boolean }>();
   const [deleting, setDeleting] = useState<SemanticEntry>();
   const [busy, setBusy] = useState<string>();
   const [useRecords, setUseRecords] = useState<ExperienceUse[]>([]);
@@ -487,47 +507,55 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
   const heading = useRef<HTMLHeadingElement>(null);
   const searchField = useRef<HTMLInputElement>(null);
   const selectionOpened = useRef(false);
-  const store = workspace?.store;
-  const currentTab = library ? experienceTab : tabs.find((item) => item.id === tab)!;
+  const store = workspace?.store?.id === storeId ? workspace?.store : undefined;
+  const currentTab = library ? experienceTab : memoryPage ? memoryTab : tabs.find((item) => item.id === backgroundTab)!;
+  const tab = currentTab.id;
   const addLabel = { profile: '新增配置', knowledge: '新增补充条目', metrics: '新增指标口径', memory: '新增记忆', experience: '' }[tab];
   const query = search.trim().toLowerCase();
+  const filtered = Boolean(query || kind || status);
   const visible = workspace?.entries.filter((item) => {
-    const state = library ? experienceStatus(item) : item.status;
-    return currentTab.kinds.includes(item.kind) && (!kind || item.kind === kind)
+    const state = experienceStatus(item);
+    return currentTab.kinds.includes(item.kind) && (!memoryPage || isConversationPreference(item)) && (!kind || item.kind === kind)
       && (status ? state === status : state !== 'deleted')
       && (!query || [item.title, item.description, item.unit, item.dataFields, item.alias, item.target, item.channel, item.startTime, item.endTime,
-        entryKinds[item.kind], item.metric && metrics[item.metric], item.source?.title].some((value) => value?.toLowerCase().includes(query)));
+        ...(item.tags ?? []), entryKinds[item.kind], item.metric && metrics[item.metric], item.source?.title].some((value) => value?.toLowerCase().includes(query)));
   }) ?? [];
   if (library || tab === 'memory') visible.sort((a, b) =>
     Number(experienceStatus(b) === 'pending') - Number(experienceStatus(a) === 'pending') || b.updatedAt.localeCompare(a.updatedAt));
   const stores = workspace?.stores ?? [];
-  const storeNames = new Map<string, number>();
-  for (const item of stores) storeNames.set(item.name, (storeNames.get(item.name) ?? 0) + 1);
 
   useEffect(() => { heading.current?.focus(); }, []);
   useEffect(() => {
     let valid = true;
-    void getWorkspace(scope, scopedDataset, storeId || undefined).then((result) => {
-      if (valid && library && !result.store && !storeId && result.stores.length === 1) return getWorkspace(scope, scopedDataset, result.stores[0].id);
-      return result;
-    }).then((result) => {
+    const view = library ? 'experience' : memoryPage ? 'memory' : 'background';
+    void getWorkspace(scope, scopedDataset, storeId, view).then((result) => {
       if (valid) { setWorkspace(result); setLoading(false); }
     }).catch((reason) => {
       if (valid) { setError(reason.message); setLoading(false); }
     });
     return () => { valid = false; };
-  }, [scope, scopedDataset, storeId, refresh, library, revision]);
-  useEffect(() => { onStore?.(store); }, [onStore, store]);
+  }, [scope, scopedDataset, storeId, refresh, library, memoryPage, revision]);
   useEffect(() => {
-    if (!selection.entry || !workspace?.store || selectionOpened.current) return;
+    if (!memoryPage || !store) return;
+    let valid = true;
+    void getMemoryOverview(scope, store.id).then((value) => {
+      if (valid) setOverview({ storeId: store.id, value });
+    }).catch((reason) => { if (valid) setError(reason.message); });
+    return () => { valid = false; };
+  }, [memoryPage, scope, store, refresh, revision]);
+
+  useEffect(() => {
+    if (!selection.entry || !workspace || !store || selectionOpened.current) return;
     const entries = workspace.entries;
-    const storeId = workspace.store.id;
+    const storeId = store.id;
     const id = selection.entry;
     let valid = true;
     async function focusSelection() {
       const entry = entries.find((item) => item.id === id);
-      const publishedId = !entry && (library || selection.tab === 'memory') ? (await getExperienceDraft(storeId, id))?.memoryId : undefined;
-      const target = entry ?? entries.find((item) => item.id === publishedId);
+      const publishedId = !entry && library ? (await getExperienceDraft(storeId, id))?.memoryId : undefined;
+      const historical = !entry && memoryPage && selection.entryVersion !== undefined
+        ? (await entryHistory(storeId, id)).find((item) => item.version === selection.entryVersion) : undefined;
+      const target = entry ?? entries.find((item) => item.id === publishedId) ?? historical;
       if (!valid) return;
       selectionOpened.current = true;
       if (!target) { setError(library ? '找不到该经验。请核对当前的数据范围与门店。' : '找不到该条目。'); return; }
@@ -535,13 +563,13 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
         openExperience({ ...selection, tab: 'experience', entry: target.id, scope, storeId: target.storeId, edit: true });
         return;
       }
-      if (library && target.deletedAt) setStatus('deleted');
-      if (selection.edit) void editEntry(target);
+      if (target.deletedAt) setStatus('deleted');
+      if (selection.edit) void editEntry(target, false, selection.entryVersion);
       else requestAnimationFrame(() => document.getElementById(`semantics-${target.id}`)?.focus());
     }
     void focusSelection().catch((reason) => { if (valid) setError(reason.message); });
     return () => { valid = false; };
-  }, [selection, workspace, library, scope, openExperience]);
+  }, [selection, workspace, store, library, memoryPage, scope, openExperience]);
   useEffect(() => {
     const entry = editor?.entry;
     setUseRecords([]);
@@ -555,8 +583,8 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
     return () => { current = false; };
   }, [editor?.entry]);
 
-  function reload(message: string) {
-    setNotice(message);
+  function reload(message = '') {
+    setNotice(memoryPage ? '' : message);
     setRefresh((value) => value + 1);
     changed();
   }
@@ -565,7 +593,7 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
       || operation === 'restore' && !store;
     const removing = operation === 'delete' && store?.id === updated.id;
     if (selecting || removing) {
-      setStoreId(selecting ? updated.id : '');
+      if (selecting) selectStore(updated.id);
       setSearch('');
       setKind('');
       setStatus('');
@@ -586,23 +614,6 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
     });
     reload(operation === 'delete' ? '门店已删除。' : operation === 'restore' ? '门店已恢复。' : '门店已保存。');
   }
-  function choose(id: string) {
-    if (store?.id === id) return;
-    setLoading(true);
-    setWorkspace((current) => current && ({ ...current, store: undefined, entries: [] }));
-    setStoreId(id);
-    setError('');
-    setNotice('');
-  }
-  function chooseScope(next: DataScope) {
-    if (next === scope) return;
-    setLibraryScope(next);
-    setStoreId('');
-    setWorkspace(undefined);
-    setLoading(true);
-    setError('');
-    setNotice('');
-  }
   async function link() {
     if (!store) return;
     setBinding(true);
@@ -611,8 +622,17 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
     catch (error) { setError(error instanceof Error ? error.message : '绑定失败。'); }
     finally { setBinding(false); }
   }
-  async function editEntry(entry: SemanticEntry, history = false) {
-    setEditor({ entry, history });
+  async function editEntry(entry: SemanticEntry, history = false, version?: number) {
+    if (version !== undefined) {
+      try {
+        const versions = await entryHistory(entry.storeId, entry.id);
+        const historical = versions.find((item) => item.version === version);
+        if (!historical) throw new Error('找不到当时的记忆版本。');
+        setEditor({ entry: historical, readOnly: true, versions });
+      } catch (reason) { setError(reason instanceof Error ? reason.message : '无法读取记忆版本。'); }
+      return;
+    }
+    setEditor({ entry, history, readOnly: memoryPage });
     if (entry.draftState) return;
     try {
       const versions = await entryHistory(entry.storeId, entry.id);
@@ -643,47 +663,95 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
       reload(changeLabels[operation]);
     } finally { setBusy(undefined); }
   }
+  async function updateEntryDeletion(entry: SemanticEntry, operation: 'delete' | 'restore') {
+    setError('');
+    setBusy(entry.id);
+    try {
+      const changeStatus = memoryKinds.includes(entry.kind) ? changeMemoryStatus : changeBackgroundStatus;
+      const updated = await changeStatus(entry, operation);
+      setWorkspace((current) => current && ({ ...current, entries: current.entries.map((item) => item.id === updated.id ? updated : item) }));
+      if (operation === 'delete') {
+        setDeleting(undefined);
+        setOverview((current) => current && ({ ...current, value: { ...current.value,
+          core: current.value.core.filter(({ entry }) => entry.id !== updated.id), recent: current.value.recent.filter(({ id }) => id !== updated.id),
+        } }));
+      }
+      reload();
+      requestAnimationFrame(() => searchField.current?.focus());
+    } catch (reason) {
+      if (reason instanceof SemanticRequestError && reason.latest && 'kind' in reason.latest) {
+        const latest = reason.latest as SemanticEntry;
+        setDeleting((current) => current?.id === latest.id ? latest : current);
+        setRefresh((value) => value + 1);
+      }
+      throw reason;
+    } finally { setBusy(undefined); }
+  }
   function manage(entry: SemanticEntry, operation: ExperienceOperation) {
     if (operation === 'delete') { setDeleting(entry); return; }
-    void updateExperience(entry, operation).catch((reason) => {
-      setError(reason instanceof Error ? reason.message : '无法更新经验。');
+    const update = operation === 'restore' && !experienceKinds.includes(entry.kind)
+      ? updateEntryDeletion(entry, operation) : updateExperience(entry, operation);
+    void update.catch((reason) => {
+      setError(reason instanceof Error ? reason.message : '无法更新条目。');
       setRefresh((value) => value + 1);
     });
   }
+  const memoryOverview = overview?.storeId === store?.id ? overview?.value : undefined;
+  async function organize() {
+    if (!store || organizing) return;
+    setOrganizing(true);
+    setError('');
+    try {
+      const value = await organizeStoreMemory(scope, store.id, modelId);
+      setOverview({ storeId: store.id, value });
+      reload();
+    } catch (reason) { setError(reason instanceof Error ? reason.message : '整理失败，请重试。'); }
+    finally { setOrganizing(false); }
+  }
+
   return <div className="semantic-scroll">
     <div className="semantic-content">
       <div className="semantic-heading">
         <div className="semantic-heading-main">
           <div className="semantic-navigation">{sidebar}<button type="button" className="text-button semantic-back" onClick={close}><ArrowLeft size={16} aria-hidden="true" />{returnLabel}</button></div>
-          <h1 id="semantic-title" ref={heading} tabIndex={-1}>{library ? '经验库' : '业务背景与记忆管理'}</h1>
+          <h1 id="semantic-title" ref={heading} tabIndex={-1}>{library || memoryPage ? currentTab.label : '业务背景'}</h1>
         </div>
         <div className={`semantic-store-controls${library ? ' experience-store-controls' : ''}`}>
-          {library && <OptionPicker label="数据范围" value={scope} options={scopeOptions} onChange={chooseScope} disabled={Boolean(busy)} />}
-          <OptionPicker label="维护门店" value={store?.id ?? ''} disabled={loading || !stores.length || Boolean(busy)}
-            summary={loading ? '正在读取门店…' : store?.name ?? '选择门店'} icon={<Store size={16} aria-hidden="true" />}
-            options={stores.map((item) => ({
-              value: item.id, label: item.name, description: (storeNames.get(item.name) ?? 0) > 1 ? item.id.slice(0, 8) : undefined,
-            }))} onChange={choose} />
-          {!library && <button type="button" className={workspace && !workspace.binding ? 'button button-primary' : 'button button-outline'}
+          <OptionPicker label="选择门店" value={storeId ?? ''} disabled={!storeOptions.length || Boolean(busy)}
+            summary={activeStore?.name ?? '选择门店'} icon={<Store size={16} aria-hidden="true" />}
+            options={storeOptions} onChange={selectStore} />
+          {!library && !memoryPage && <button type="button" className={workspace && !workspace.binding ? 'button button-primary' : 'button button-outline'}
             disabled={loading} onClick={() => setManagingStores(true)}><Settings2 size={16} aria-hidden="true" />门店管理</button>}
         </div>
       </div>
 
-      {library ? <p className="experience-library-note">分析智能体会参考本门店已启用、且适用条件匹配的经验。</p>
-        : <div className="semantic-tabs" role="group" aria-label="业务语义内容">
+      {library && <p className="experience-library-note">分析智能体会参考本门店已启用、且适用条件匹配的经验。</p>}
+      {!library && !memoryPage && <div className="semantic-tabs" role="group" aria-label="业务背景分类">
         {tabs.map((item) => <button type="button" key={item.id} aria-pressed={item.id === tab}
-          onClick={() => { setTab(item.id); setKind(''); setStatus(''); setSearch(''); }}>{item.label}</button>)}
+          onClick={() => { setBackgroundTab(item.id); setKind(''); setStatus(''); setSearch(''); }}>{item.label}</button>)}
       </div>}
 
-      {loading && <p role="status">{library ? '正在读取经验…' : '正在读取业务语义…'}</p>}
+      {memoryPage && store && <section className="memory-overview" aria-label="门店记忆概况">
+        <div className="memory-overview-heading">
+          <div><h2>核心摘要</h2><p className="semantic-meta">{scope === 'demo' ? '演示数据' : '经营数据'}</p></div>
+          <button type="button" className="button button-outline" disabled={organizing} onClick={() => void organize()}>{organizing ? '正在整理…' : '整理本店记忆'}</button>
+        </div>
+        {memoryOverview?.core.length ? <ul>{memoryOverview.core.map(({ entry }) => <li key={entry.id}>
+          <button type="button" className="text-button" onClick={() => void editEntry(entry, false, entry.version)}>{entry.title}</button> {entry.description}
+        </li>)}</ul> : <p className="semantic-meta">暂无分析偏好。</p>}
+        {!!memoryOverview?.recent.length && <details className="semantic-source"><summary>最近整理</summary>
+          <ul>{memoryOverview.recent.map((entry) => <li key={entry.id}><button type="button" className="text-button" onClick={() => void editEntry(entry)}>
+            {entry.title}</button> <span className="semantic-meta">{entry.status === 'pending' ? '待核实' : entryStatuses[entry.status]}</span></li>)}</ul>
+        </details>}
+      </section>}
+      {loading && <p role="status">{library ? '正在读取经验…' : memoryPage ? '正在读取记忆…' : '正在读取业务背景…'}</p>}
       {error && <p role="alert" className="form-error">{error} <button type="button" className="text-button" onClick={() => { setError(''); setRefresh((value) => value + 1); }}>刷新</button></p>}
       {notice && <p role="status" className="semantic-notice">{notice}</p>}
-      {!library && !loading && workspace?.deletedBinding && <p className="semantic-notice">当前订单所属门店已删除。可在「门店管理」中恢复。</p>}
-      {!library && !loading && !workspace?.binding && !workspace?.deletedBinding && scopedDataset === dataset.id && !isEmptyStoreDataset(dataset.id) && <div className="semantic-notice">
+      {!library && !memoryPage && !loading && workspace?.deletedBinding && <p className="semantic-notice">当前订单所属门店已删除。可在「门店管理」中恢复。</p>}
+      {!library && !memoryPage && !loading && !workspace?.binding && !workspace?.deletedBinding && scopedDataset === dataset.id && !isEmptyStoreDataset(dataset.id) && <div className="semantic-notice">
         <p>当前订单版本尚未绑定门店。{scope === 'business' && `原订单记录的门店为「${dataset.store.name}」。`}</p>
         {store && <button type="button" className="button button-outline" disabled={binding} onClick={() => void link()}>{binding ? '正在绑定' : '绑定到所选门店'}</button>}
       </div>}
-      {!library && workspace?.binding && store && workspace.binding.storeId !== store.id && <p className="semantic-notice">当前正在维护其他门店。返回分析后会继续原任务。</p>}
       {library && !loading && !error && !store && <p className="semantic-empty experience-empty">{stores.length ? '选择门店查看经验。' : '此数据范围还没有门店。'}</p>}
 
       {(!library || store) && <div className="semantic-toolbar">
@@ -694,40 +762,61 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
           {search && <button type="button" className="text-button button-icon semantic-clear-search" aria-label="清空搜索"
             onClick={() => { setSearch(''); searchField.current?.focus(); }}><X size={15} aria-hidden="true" /></button>}
         </div>
-        {(library || tab === 'memory' || tab === 'profile') &&
+        {(library || tab === 'profile') &&
           <OptionPicker label={library ? '经验类型' : tab === 'profile' ? '档案类型' : '记忆类型'} showLabel={false} value={kind} onChange={setKind}
             options={[{ value: '', label: '全部类型' }, ...currentTab.kinds.map((value) => ({ value, label: entryKinds[value] }))]} />
         }
-        {(library || tab === 'memory') &&
-          <OptionPicker label={library ? '经验状态' : '使用状态'} showLabel={false} value={status} options={library ? reviewStatusOptions : statusOptions} onChange={setStatus} />
+        {store &&
+          <OptionPicker label={library ? '经验状态' : '使用状态'} showLabel={false} value={status} options={library ? reviewStatusOptions : memoryPage ? entryStatusOptions : backgroundStatusOptions} onChange={setStatus} />
         }
-        {!library && (store || tab === 'metrics') && <button type="button" className="button button-primary semantic-add" disabled={!store} onClick={() => setEditor({})}>
+        {!library && !memoryPage && (store || tab === 'metrics') && <button type="button" className="button button-primary semantic-add" disabled={!store} onClick={() => setEditor({})}>
           <Plus size={16} aria-hidden="true" />{addLabel}
         </button>}
       </div>}
       {store && visible.length > 0 && <section className="semantic-list" aria-label={currentTab.label}>
         {visible.map((entry) => <EntryRow key={entry.id} entry={entry} edit={(history) => void editEntry(entry, history)}
-          setStatus={(status) => void setEntryStatus(entry, status)} manage={library ? (operation) => manage(entry, operation) : undefined} busy={busy === entry.id} />)}
+          setStatus={(status) => void setEntryStatus(entry, status)} manage={(operation) => manage(entry, operation)} busy={busy === entry.id} />)}
       </section>}
       {store && library && visible.length === 0 && <p className="semantic-empty experience-empty">
         {query || kind || status
           ? status === 'deleted' && !query && !kind ? '暂无已删除的经验。' : '没有符合筛选条件的经验。'
           : '这家门店还没有经验。记录诊断反馈或行动效果后，可以生成经验草稿。'}
       </p>}
+      {!library && !loading && !error && visible.length === 0 && <div className="semantic-empty-state" role="status">
+        {!store ? <p>{stores.length ? '选择门店后查看条目。' : '在「门店管理」中先新建一家门店。'}</p>
+          : filtered ? <>
+            <p>没有符合当前筛选条件的条目。</p>
+            <button type="button" className="text-button" onClick={() => {
+              setSearch(''); setKind(''); setStatus(''); searchField.current?.focus();
+            }}>清除筛选</button>
+          </> : <p>{{
+            profile: '这家门店还没有档案。可以从营业安排或常用时段开始。',
+            knowledge: '这家门店还没有补充知识。可以添加常用的商品或行业术语。',
+            metrics: '这家门店还没有自定义指标口径。',
+            memory: '这家门店还没有从分析会话中总结出的偏好。',
+            experience: '',
+          }[tab]}</p>}
+      </div>}
     </div>
     {managingStores && !loading && <StoreManager scope={scope} stores={stores} deletedStores={workspace?.deletedStores ?? []} storeId={store?.id}
       close={() => setManagingStores(false)} changed={updateStore} refresh={() => setRefresh((value) => value + 1)} />}
-    {deleting && <ExperienceDeleteDialog entry={deleting} close={() => setDeleting(undefined)} remove={async () => {
+    {deleting && <EntryDeleteDialog entry={deleting} close={() => setDeleting(undefined)} remove={async () => {
+      if (!experienceKinds.includes(deleting.kind)) return updateEntryDeletion(deleting, 'delete');
       await updateExperience(deleting, 'delete');
       requestAnimationFrame(() => searchField.current?.focus());
     }} />}
     {editor && store && <EntryEditor initial={editor.entry ?? { kind: currentTab.kinds.find((value) => value === kind) ?? currentTab.kinds[0], title: '', description: '', status: 'enabled' }}
-      kinds={currentTab.kinds} sealKind={tab === 'metrics'} current={editor.entry} revisionList={editor.versions} showHistory={editor.history} historyError={editor.historyError} showTask={showTask}
-      title={library && editor.entry ? ({ pending: '审核经验', review: '查看待复核经验', rejected: '查看已驳回经验', deleted: '查看已删除经验', enabled: '编辑经验', disabled: '编辑经验' }[experienceStatus(editor.entry)])
-        : tab === 'metrics' ? editor.entry ? '编辑指标口径' : addLabel : editor.entry?.status === 'pending' ? '确认业务条目' : editor.entry ? '编辑业务条目' : '新增业务条目'}
+      kinds={currentTab.kinds} sealKind={tab === 'metrics'} current={editor.entry} revisionList={editor.versions} showHistory={editor.history} historyError={editor.historyError} showTask={showTask} readOnly={editor.readOnly}
+      title={memoryPage ? '查看分析偏好' : editor.readOnly ? '查看当时的记忆版本' : library && editor.entry ? ({ pending: '审核经验', review: '查看待复核经验', rejected: '查看已驳回经验', deleted: '查看已删除经验', enabled: '编辑经验', disabled: '编辑经验' }[experienceStatus(editor.entry)])
+        : editor.entry?.deletedAt ? '查看已删除条目' : tab === 'metrics' ? editor.entry ? '编辑指标口径' : addLabel : editor.entry?.status === 'pending' ? '确认业务条目' : editor.entry ? '编辑业务条目' : '新增业务条目'}
       close={() => setEditor(undefined)}
       reject={library ? (entry) => updateExperience(entry, 'reject') : undefined}
-      extra={(useRecords.length > 0 || feedbackHistory.length > 0) && <details className="semantic-source">
+      extra={editor.entry?.conflicts?.length && workspace ? <details className="semantic-source" open>
+        <summary>当前已启用的相关说法</summary>
+        {workspace.entries.filter((item) => editor.entry?.conflicts?.includes(item.id)).map((item) => <div key={item.id}>
+          <p>{item.title} · {item.description}</p><EntryProvenance entry={item} showTask={showTask} />
+        </div>)}
+      </details> : (useRecords.length > 0 || feedbackHistory.length > 0) && <details className="semantic-source">
         <summary><ChevronDown size={15} aria-hidden="true" />反馈版本与使用记录</summary>
         {feedbackHistory.map((item) => <p key={item.version}>反馈 v{item.version} · {item.content.verdict === 'withdrawn' ? '已撤回' : item.evidence[0]} · {dateTime.format(new Date(item.updatedAt))}</p>)}
         {useRecords.map((item) => <p key={item.id}><button type="button" className="text-button" onClick={() => { if (!showTask(item.taskId, item.roundId, item.relatedId)) setError('该使用轮次已从任务列表移除。'); }}>打开使用轮次</button> · v{item.entry.version} · {item.reason}
@@ -745,7 +834,7 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
         setEditor(undefined);
         if (!previous && tab === 'metrics') setSearch('');
         reload(library ? previous?.status === 'pending' && entry.status === 'enabled' ? '审核通过，经验已启用。' : '经验已保存。'
-          : tab === 'metrics' ? '指标口径已保存。' : '条目已保存。');
+          : tab === 'metrics' ? '指标口径已保存。' : undefined);
       }} />}
   </div>;
 }

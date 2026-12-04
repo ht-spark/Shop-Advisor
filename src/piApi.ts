@@ -1,3 +1,4 @@
+import type { MemoryReference } from './semantics';
 import type { Call, Report } from './demo';
 import type { SkillTrace, TraceCall } from './analysisTrace';
 import type { GenerationOptions, ModelProtocol, ThinkingLevel } from './modelOptions';
@@ -23,7 +24,7 @@ export type PiStatus = { models: SavedModel[]; skills: SkillInfo[] };
 export type UpdatePi = (action: 'save-model' | 'delete-model' | 'skill' | 'delete-skill', body: object) => Promise<PiStatus>;
 export type PiEvent = { type: 'text'; delta: string } | { type: 'call'; call: Call } | { type: 'call-start'; call: TraceCall }
   | { type: 'call-skipped'; id: string } | { type: 'skill'; skill: SkillTrace }
-  | { type: 'done'; report?: Report; clarification?: PiClarification; partial?: boolean } | { type: 'notice' | 'error'; message: string };
+  | { type: 'done'; report?: Report; clarification?: PiClarification; partial?: boolean; memories?: MemoryReference[]; memoryContextId?: string } | { type: 'notice' | 'error'; message: string };
 export type DashboardRequest = {
   id: string; modelId: string; thinkingLevel?: ThinkingLevel; history: PiHistory; prompt: string;
   catalog: DashboardCatalog; context: Pick<Context, 'storeName' | 'current' | 'filters'>;
@@ -73,7 +74,7 @@ export async function piStatus(action = 'status', body: object = {}): Promise<Pi
   return (await request(action, body)).json();
 }
 
-export function streamPi(body: { id: string; taskId: string; roundId?: string; previousRoundId?: string; retryRoundId?: string; explicit?: boolean; modelId: string; thinkingLevel?: ThinkingLevel; history: PiHistory; prompt: string; dataset: Dataset; context: Context; attachments: PiAttachment[]; skill?: string; retry?: Report; resume?: PiClarification }, onEvent: (event: PiEvent) => void, signal: AbortSignal) {
+export function streamPi(body: { id: string; taskId: string; roundId?: string; previousRoundId?: string; retryRoundId?: string; explicit?: boolean; modelId: string; thinkingLevel?: ThinkingLevel; history: PiHistory; prompt: string; progressContext?: string; dataset: Dataset; context: Context; attachments: PiAttachment[]; skill?: string; retry?: Report; resume?: PiClarification }, onEvent: (event: PiEvent) => void, signal: AbortSignal) {
   return streamEvents('chat', body, onEvent, signal);
 }
 
