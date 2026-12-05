@@ -18,7 +18,7 @@ import { boardDraftKey } from './boardDraft';
 import { cleanEdition } from './buildEdition';
 
 type Props = {
-  active: boolean; help?: { target: 'import' | 'period' | 'filters' | 'boards'; id: string };
+  active: boolean; help?: { target: 'overview' | 'import' | 'period' | 'boards'; id: string };
   store?: SemanticStore; stores: SemanticStore[]; onSelectStore: (id: string) => void; storeError: boolean; onAddFirstStore: () => void;
   summary: Summary; headingRef: Ref<HTMLHeadingElement>; pickMetric: (metric: Metric) => void;
   dataset: Dataset; context: Context; onImport: (id: string, trigger: HTMLElement) => void;
@@ -68,7 +68,8 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
   useEffect(() => {
     if (!active || !help || openedHelp.current === help.id) return;
     openedHelp.current = help.id;
-    setMode(help.target === 'period' || !store || (help.target === 'import' && !canImport) ? 'view' : help.target === 'import' ? 'editor' : 'library');
+    setMode(help.target === 'period' || help.target === 'overview' || !store || (help.target === 'import' && !canImport)
+      ? 'view' : help.target === 'import' ? 'editor' : 'library');
     if (help.target === 'import') {
       setEditorId(activeId);
       focusImport.current = canImport;
@@ -160,7 +161,7 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
             <button type="button" className="text-button" onClick={closeDesigner}>返回智能看板</button>
           </div>
         </header>
-        {!canImport && <p className="form-caption">导入经营订单前，请在经营概览中选择经营门店，或在「业务背景」中新增门店。</p>}
+        {!canImport && <p className="form-caption">导入经营订单前，请在经营概览中选择经营门店，或通过顶栏「店铺管理」新增店铺。</p>}
       </section> : <DashboardDesigner key={`${dataset.id}:${editing.id}`} draftKey={boardDraftKey(store.id, editing.id, dataset.id)}
         titleId={titleId} boardName={editing.name} dataset={dataset} context={context} rulesFor={rulesFor}
         preset={preset} initial={editing.plan} composerModels={composerModels} onSave={savePlan} onUnsavedChange={setHasUnsavedEdits}

@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { type AnalysisTask, type Diagnosis, type Draft, type Message, readTasks, resultMessage, selectedTaskKey, taskBelongsToStore, taskStorageKey } from './analysisTasks';
+import { type AnalysisTask, type Diagnosis, type Draft, type Message, readTasks, resultMessage, selectedTaskKey, taskBelongsToStore, taskWasDeleted, taskStorageKey } from './analysisTasks';
 import { actionFor, actionStatuses, analyze, demoDataset, reviewAction, type ActionStatus, type Call, type Confirmation, type Report } from './demo';
-import { finishTraceCalls, latestMatching, saveRound, updateTraceCall, type AnalysisRound } from './analysisTrace';
+import { delegationTool, evidenceTool, finishTraceCalls, intentTool, latestMatching, saveRound, subtaskTrace, updateTraceCall, type AnalysisRound } from './analysisTrace';
 import { dateCount, dayOptions, dimensions, formatRange, isDate, makeContext, metricKeys, metrics, sceneKeys, type Context, type Dataset, type Metric, type Period } from './orders';
 import { streamPi, type Clarification, type PiClarification, type SavedModel, type PiAttachment } from './piApi';
-import { emptyStoreDatasetId, matchingMetricDefinitions, matchingMetrics, type SemanticEntry } from './semantics';
+import { emptyStoreDatasetId, matchingMetricDefinitions, matchingMetrics, type SemanticEntry, type StoreDeletion } from './semantics';
 import { analyzeRound, matchAction } from './semanticsApi';
 import type { ActionRecord, ExperienceDraft } from './evolution';
 import type { ThinkingLevel } from './modelOptions';
@@ -82,7 +82,7 @@ function reportRound(round: AnalysisRound, report: Report): AnalysisRound {
   const partial = report.detailStatus !== 'ok' || round.calls.some((call) => call.status === 'error' || call.status === 'missing');
   return { ...round, context: report.context, available: report.semantics?.available, insight: report.insight, status: partial ? 'partial' : 'complete',
     memories: round.memories ?? report.semantics?.memories, memoryContextId: round.memoryContextId ?? report.semantics?.id,
-    action: report.detailStatus === 'error' ? undefined : actionFor(report) };
+    action: report.detailStatus === 'error' || report.diagnosisOnly ? undefined : actionFor(report) };
 }
 
 export function useAnalysis(dataset: Dataset, baseContext: Context, imports: Dataset[], model: SavedModel | null, thinkingLevel?: ThinkingLevel, entries: SemanticEntry[] = [], bindings: Record<string, string> = {}) {
@@ -91,6 +91,7 @@ export function useAnalysis(dataset: Dataset, baseContext: Context, imports: Dat
   const [activities, setActivities] = useState<Record<string, Activity>>({});
   const [storageError, setStorageError] = useState(false);
   const jobs = useRef(new Map<string, Job>());
+  const deletedStores = useRef(new Map<string, StoreDeletion>());
   const storeId = baseContext.analysisStoreId;
   const storeTasks = storeId ? tasks.filter((item) => taskBelongsToStore(item, storeId, bindings)) : [];
   const task = storeId ? storeTasks.find((item) => item.id === (Object.hasOwn(selections, storeId) ? selections[storeId] : selections.legacy)) : undefined;
@@ -134,7 +135,7 @@ export function useAnalysis(dataset: Dataset, baseContext: Context, imports: Dat
     const updatedAt = new Date().toISOString();
     setTasks((current) => {
       const previous = current.find((item) => item.id === id) ?? initial;
-      if (!previous) return current;
+      if (!previous || [...deletedStores.current.values()].some((deletion) => taskWasDeleted(previous, deletion))) return current;
       return [{ ...update(previous), updatedAt }, ...current.filter((item) => item.id !== id)];
     });
   }
@@ -234,7 +235,8 @@ export function useAnalysis(dataset: Dataset, baseContext: Context, imports: Dat
         else if (event.type === 'call' || event.type === 'call-start') {
           const { call } = event;
           if (event.type === 'call') {
-            calls = [...calls, event.call];
+            calls = event.call.id && calls.some(({ id }) => id === event.call.id)
+              ? calls.map((item) => item.id === event.call.id ? event.call : item) : [...calls, event.call];
             if (call.tool === 'query_metrics' && call.requested && call.input.datasetId === selected.id) {
               round = { ...round, context: call.input as Context };
             }
@@ -276,7 +278,8 @@ export function useAnalysis(dataset: Dataset, baseContext: Context, imports: Dat
           if (resume && completed) messages.push(userMessage);
           const finalRound: AnalysisRound = { ...round, messageIndex: messages.length, calls: finishTraceCalls(round.calls, controller.signal.aborted), notice };
           if (response && (!resume || completed)) messages.push({ author: 'assistant', text: response });
-          const hasEvidence = finalRound.calls.some((call) => call.status === 'ok' || call.status === 'missing');
+          const hasEvidence = finalRound.calls.some((call) => ![intentTool, delegationTool, evidenceTool, subtaskTrace].includes(call.tool)
+            && (call.status === 'ok' || call.status === 'missing'));
           const result = visibleReport ? reportRound(finalRound, visibleReport) : finalRound;
           if (!waiting && report?.semantics?.id) result.registered = true;
           if (waiting) Object.assign(result, { status: 'waiting', action: undefined, clarification: { question: waiting.question } });
@@ -436,8 +439,19 @@ export function useAnalysis(dataset: Dataset, baseContext: Context, imports: Dat
     if (task?.id === id) setSelections((current) => ({ ...current, [storeId]: null }));
   }
 
+  function purgeTasks(deletion: StoreDeletion) {
+    deletedStores.current.set(deletion.storeId, deletion);
+    const removed = new Set([...deletion.taskIds, ...tasks.filter((task) => taskWasDeleted(task, deletion)).map(({ id }) => id)]);
+    for (const id of removed) {
+      const job = jobs.current.get(id);
+      if (job) { finishJob(id); job.cancel(); }
+    }
+    setTasks((current) => current.some((task) => taskWasDeleted(task, deletion)) ? current.filter((task) => !taskWasDeleted(task, deletion)) : current);
+    setSelections((current) => Object.fromEntries(Object.entries(current).filter(([key, value]) => key !== deletion.storeId && (!value || !removed.has(value)))));
+  }
+
   return {
-    task, tasks: storeTasks, activities: Object.fromEntries(storeTasks.flatMap(({ id }) => activities[id] ? [[id, activities[id]]] : [])), active, begin, send, retry, recheck, recoverEvidence, model, analysisDataset, storageError, renameTask, deleteTask,
+    task, tasks: storeTasks, activities: Object.fromEntries(storeTasks.flatMap(({ id }) => activities[id] ? [[id, activities[id]]] : [])), active, begin, send, retry, recheck, recoverEvidence, model, analysisDataset, storageError, renameTask, deleteTask, purgeTasks,
     messages: task?.messages ?? emptyMessages, liveAnswer: activity?.answer, question, pending: Boolean(activity), generating: activity?.engine === 'pi',
     liveCalls: activity?.calls ?? task?.calls ?? emptyCalls, notice: activity?.notice ?? task?.notice,
     recordDraft: (entry: SemanticEntry) => {

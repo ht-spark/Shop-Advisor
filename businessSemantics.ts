@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { analyze, demoDataset, selectDimension, type Confirmation } from './src/demo';
@@ -10,6 +10,7 @@ import { fillKinds, type AssistantSource, type AssistantTarget, type FillCandida
 import { datasetOptions, dateCount, isComparable, isDate, metricKeys, metricVersion, percentChange, queryMetrics, sceneKeys, shiftDate, slotBounds, type Context, type Dataset, type Summary, type TimeSlot } from './src/orders';
 import { dayApplies, emptyStoreDatasetId, isEmptyStoreDataset, entryKinds, entryStatuses, experienceKinds, experienceStatus, isConversationPreference, matchingMetricDefinitions, matchingMetrics, memoryKinds, memoryMatches, minuteOf, normalizationVersion, normalizeTerm, profileKinds, profileRules, type AnalysisStores, type DatasetBinding, type DataScope, type EntryInput, type EntrySource, type MemoryOverview, type SemanticEntry, type SemanticSnapshot, type SemanticStore, type SemanticWorkspace } from './src/semantics';
 import { cleanEdition } from './src/buildEdition';
+import type { StoreDeletion } from './src/semantics';
 
 export class SemanticError extends Error {
   constructor(message: string, readonly status = 400, readonly latest?: SemanticEntry | SemanticStore | Feedback | ExperienceDraft | ActionRecord) { super(message); }
@@ -80,9 +81,9 @@ function cleanEntry(input: EntryInput): EntryInput {
 export function createSemantics(path: string) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path);
-  db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
+  db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000; PRAGMA secure_delete = ON;');
   const schema = Number(db.prepare('PRAGMA user_version').get()?.user_version);
-  if (schema > 8) throw new SemanticError('本机业务语义数据库版本较新。');
+  if (schema > 9) throw new SemanticError('本机业务语义数据库版本较新。');
   const memory = createMemoryFiles(db, path === ':memory:' ? undefined : join(dirname(path), 'memory'));
   const dirtySummaries = new Set<string>();
   function transaction<T>(write: () => T) {
@@ -122,6 +123,9 @@ export function createSemantics(path: string) {
   };
   const getBinding = (id: string) => decode<DatasetBinding>(db.prepare('SELECT value FROM dataset_store_bindings WHERE id = ?').get(id));
   function assertDatasetStoreActive(datasetId: string) {
+    if (db.prepare("SELECT 1 FROM store_deletions, json_each(store_deletions.value, '$.datasetIds') AS dataset WHERE dataset.value = ? LIMIT 1").get(datasetId)) {
+      throw new SemanticError('该订单版本已随门店永久删除。', 409);
+    }
     const binding = getBinding(datasetId);
     if (binding && !getStore(binding.storeId)) throw new SemanticError('当前订单所属门店已删除。恢复门店后可继续分析。', 409);
   }
@@ -161,8 +165,8 @@ export function createSemantics(path: string) {
   function storeDetails(input: { scope: DataScope; name: string; timeZone: string }) {
     if (!['demo', 'business'].includes(input.scope) || (cleanEdition && input.scope !== 'business')) throw new SemanticError('数据范围无效。');
     const name = checkText(input.name, '门店名称', 120);
-    const timeZone = checkText(input.timeZone, '时区', 80);
-    try { new Intl.DateTimeFormat('zh-CN', { timeZone }); } catch { throw new SemanticError('请输入有效的时区，例如 Asia/Shanghai。'); }
+    const timeZone = input.timeZone === '' && input.scope === 'demo' ? '' : checkText(input.timeZone, '时区', 80);
+    try { new Intl.DateTimeFormat('zh-CN', { timeZone: timeZone || undefined }); } catch { throw new SemanticError('请输入有效的时区，例如 Asia/Shanghai。'); }
     return { name, timeZone, scope: input.scope };
   }
   function writeStore(input: { id?: string; version?: number; scope: DataScope; name: string; timeZone: string }, assistantSources?: AssistantSource[]) {
@@ -203,6 +207,7 @@ export function createSemantics(path: string) {
       if (existing.storeId !== store.id) throw new SemanticError('该数据版本已绑定到另一家门店。', 409);
       return existing;
     }
+    assertDatasetStoreActive(datasetId);
     const binding = { datasetId, storeId: store.id, label: checkText(input.label, '数据来源', 300), normalizationVersion: input.normalizationVersion || 'orders-v1', boundAt: new Date().toISOString() };
     db.prepare('INSERT INTO dataset_store_bindings VALUES (?, ?, ?)').run(datasetId, store.id, JSON.stringify(binding));
     return binding;
@@ -255,9 +260,83 @@ export function createSemantics(path: string) {
   });
 
   if (schema < 8) transaction(() => db.exec(progressSchema + 'PRAGMA user_version = 8;'));
+  if (schema < 9) transaction(() => db.exec(`
+    CREATE TABLE IF NOT EXISTS store_deletions (id TEXT PRIMARY KEY, scope TEXT NOT NULL, value TEXT NOT NULL);
+    PRAGMA user_version = 9;
+  `));
+
+  function purgeStore(input: { id: string; version: number; scope: DataScope }) {
+    const id = checkText(input.id, '门店', 200);
+    if (!/^[a-zA-Z0-9_-]{1,200}$/.test(id)) throw new SemanticError('门店标识无效。');
+    return transaction(() => {
+      const prior = decode<StoreDeletion>(db.prepare('SELECT value FROM store_deletions WHERE id = ? AND scope = ?').get(id, input.scope));
+      if (prior) return prior;
+      const store = readStore(id);
+      if (!store || store.scope !== input.scope) throw new SemanticError('找不到该门店。', 404);
+      if (store.version !== input.version) throw new SemanticError('门店已有变更，请重新核对。', 409, store);
+
+      const ids = (sql: string, ...args: string[]) => db.prepare(sql).all(...args).map((row) => String(row.id));
+      const datasetIds = ids('SELECT id FROM dataset_store_bindings WHERE store_id = ? UNION SELECT id FROM progress_order_datasets WHERE store_id = ?', id, id);
+      const taskIds = ids(`
+        SELECT task_id AS id FROM analysis_task_stores WHERE store_id = ?
+        UNION SELECT task_id FROM task_semantic_contexts WHERE store_id = ?
+        UNION SELECT task_id FROM evolution_rounds WHERE json_extract(value, '$.context.storeId') = ?
+        UNION SELECT json_extract(value, '$.taskId') FROM action_progress WHERE store_id = ?
+      `, id, id, id, id);
+      const entryIds = ids(`
+        SELECT id FROM industry_entries WHERE store_id = ? UNION SELECT id FROM store_profile_items WHERE store_id = ?
+        UNION SELECT id FROM agent_memories WHERE store_id = ? UNION SELECT id FROM evolution_drafts WHERE store_id = ?
+      `, id, id, id, id);
+      const roundIds = JSON.stringify(ids(`
+        SELECT id FROM evolution_rounds WHERE task_id IN (SELECT value FROM json_each(?))
+        UNION SELECT round_id FROM evolution_uses WHERE json_extract(value, '$.taskId') IN (SELECT value FROM json_each(?))
+      `, JSON.stringify(taskIds), JSON.stringify(taskIds)));
+      const feedbackIds = JSON.stringify(ids("SELECT id FROM evolution_feedback WHERE round_id IN (SELECT value FROM json_each(?)) OR json_extract(value, '$.storeId') = ?", roundIds, id));
+      const actionIds = JSON.stringify(ids('SELECT id FROM evolution_actions WHERE round_id IN (SELECT value FROM json_each(?))', roundIds));
+      const drafts = ids(`
+        SELECT id FROM assistant_drafts WHERE json_extract(value, '$.target.storeId') = ? OR json_extract(value, '$.store.id') = ?
+        UNION SELECT draft_id FROM assistant_receipts WHERE json_extract(value, '$.store.id') = ?
+      `, id, id, id);
+      const draftIds = JSON.stringify(drafts);
+      const sessionIds = ids('SELECT DISTINCT session_id AS id FROM assistant_drafts WHERE id IN (SELECT value FROM json_each(?))', draftIds);
+      const entries = JSON.stringify(entryIds);
+      db.prepare(`
+        DELETE FROM evolution_requests WHERE json_extract(value, '$.storeId') = ? OR json_extract(signature, '$.storeId') = ?
+          OR json_extract(signature, '$.taskId') IN (SELECT value FROM json_each(?))
+          OR json_extract(signature, '$.roundId') IN (SELECT value FROM json_each(?))
+      `).run(id, id, JSON.stringify(taskIds), roundIds);
+      db.prepare('DELETE FROM evolution_support WHERE memory_id IN (SELECT value FROM json_each(?)) OR feedback_id IN (SELECT value FROM json_each(?))').run(entries, feedbackIds);
+      db.prepare('DELETE FROM evolution_uses WHERE round_id IN (SELECT value FROM json_each(?)) OR memory_id IN (SELECT value FROM json_each(?))').run(roundIds, entries);
+      db.prepare('DELETE FROM evolution_feedback_versions WHERE id IN (SELECT value FROM json_each(?))').run(feedbackIds);
+      db.prepare('DELETE FROM evolution_feedback WHERE id IN (SELECT value FROM json_each(?))').run(feedbackIds);
+      db.prepare('DELETE FROM evolution_action_revisions WHERE id IN (SELECT value FROM json_each(?))').run(actionIds);
+      db.prepare('DELETE FROM evolution_actions WHERE id IN (SELECT value FROM json_each(?))').run(actionIds);
+      db.prepare('DELETE FROM evolution_rounds WHERE id IN (SELECT value FROM json_each(?))').run(roundIds);
+      db.prepare('DELETE FROM assistant_receipts WHERE draft_id IN (SELECT value FROM json_each(?))').run(draftIds);
+      db.prepare('DELETE FROM assistant_drafts WHERE id IN (SELECT value FROM json_each(?))').run(draftIds);
+      db.prepare("DELETE FROM semantic_revisions WHERE id = ? OR json_extract(value, '$.storeId') = ? OR id IN (SELECT value FROM json_each(?))").run(id, id, entries);
+      for (const table of ['evolution_drafts', 'action_progress', 'progress_order_datasets', 'memory_inbox', 'memory_versions',
+        'task_semantic_contexts', 'analysis_task_stores', 'industry_entries', 'store_profile_items', 'agent_memories', 'dataset_store_bindings']) {
+        db.prepare(`DELETE FROM ${table} WHERE store_id = ?`).run(id);
+      }
+      db.prepare('DELETE FROM stores WHERE id = ?').run(id);
+      const deleted = { storeId: id, datasetIds, taskIds, sessionIds };
+      db.prepare('INSERT INTO store_deletions VALUES (?, ?, ?)').run(id, store.scope, JSON.stringify(deleted));
+      return deleted;
+    });
+  }
+
+  function clearStoreFiles(id: string, nativeRoot: string, analysisRoot: string) {
+    const row = db.prepare('SELECT scope FROM store_deletions WHERE id = ?').get(id);
+    if (!row) return;
+    memory.removeStore({ id, scope: row.scope as DataScope });
+    rmSync(join(analysisRoot, encodeURIComponent(id)), { recursive: true, force: true });
+    rmSync(join(nativeRoot, 'stores', id), { recursive: true, force: true });
+  }
 
   if (!cleanEdition) transaction(() => {
     const demo = demoDataset('orders');
+    if (db.prepare('SELECT 1 FROM store_deletions WHERE id = ?').get(demo.store.id)) return;
     if (!readStore(demo.store.id)) {
       const store: SemanticStore = { ...demo.store, timeZone: '', scope: 'demo', version: 1, updatedAt: new Date().toISOString() };
       db.prepare('INSERT INTO stores VALUES (?, ?, ?)').run(store.id, store.scope, JSON.stringify(store));
@@ -269,11 +348,14 @@ export function createSemantics(path: string) {
   });
 
   function analysisStores(): AnalysisStores {
-    const stores = db.prepare('SELECT value FROM stores ORDER BY id').all().map((row) => decode<SemanticStore>(row)!).filter((store) => !store.deletedAt);
+    const all = db.prepare('SELECT value FROM stores ORDER BY id').all().map((row) => decode<SemanticStore>(row)!);
+    const stores = all.filter((store) => !store.deletedAt);
     const active = new Set(stores.map(({ id }) => id));
     const bindings = db.prepare('SELECT id, store_id FROM dataset_store_bindings').all()
       .flatMap(({ id, store_id }) => typeof id === 'string' && typeof store_id === 'string' && active.has(store_id) ? [[id, store_id]] : []);
-    return { stores, bindings: Object.fromEntries(bindings) };
+    const archived = all.filter((store) => store.deletedAt);
+    const deletions = db.prepare('SELECT value FROM store_deletions').all().map((row) => decode<StoreDeletion>(row)!);
+    return { stores, bindings: Object.fromEntries(bindings), ...(archived.length ? { archived } : {}), ...(deletions.length ? { deletions } : {}) };
   }
 
   function requireActiveStore(id: string) {
@@ -845,6 +927,16 @@ export function createSemantics(path: string) {
   function rankRecall(a: RecallCandidate, b: RecallCandidate) {
     return specificity(b.entry) - specificity(a.entry) || b.entry.updatedAt.localeCompare(a.entry.updatedAt) || a.entry.id.localeCompare(b.entry.id);
   }
+  function attachmentExperience(storeId: string, expression: string) {
+    requireActiveStore(storeId);
+    const items = entries(storeId);
+    const metrics = matchingMetrics(expression, items);
+    const candidates = items.filter((entry) => experienceKinds.includes(entry.kind) && experienceStatus(entry) === 'enabled'
+      && entry.verified && (!metrics.length || entry.metric && metrics.includes(entry.metric)))
+      .map((entry): RecallCandidate => ({ entry, status: 'matched', reason: '已提供给智能体，供核对附件数据和适用条件。' }))
+      .sort((a, b) => b.entry.updatedAt.localeCompare(a.entry.updatedAt) || a.entry.id.localeCompare(b.entry.id));
+    return { metrics, candidates: ['diagnosis', 'action'].flatMap((kind) => candidates.filter(({ entry }) => entry.kind === kind).slice(0, 3)) };
+  }
   function scopeSkip(entry: SemanticEntry, context: Context) {
     if (entry.channel && entry.channel !== '全部' && !context.filters.channel) return '当前查询未限定适用渠道。';
     if (entry.startTime && !(context.filters.timeSlot || context.filters.timeRange)) return '当前查询未限定适用时段。';
@@ -925,7 +1017,7 @@ export function createSemantics(path: string) {
     }
     return { snapshot, report, newCalls };
   }
-  return { close: () => db.close(), evolution, analyzeRound, analysisStores, lockAnalysisTask, requireActiveStore, workspace, saveStore, changeStoreStatus, assertDatasetStoreActive, bind, saveEntry, saveWorkspaceEntry, history, propose, resolve, resolveDemo, prioritize, matchAction, getSnapshot, rememberReply, changeMemoryStatus, changeBackgroundStatus, memoryOverview, queueMemory, memoryPending, publishMemory, organizeExplicit, memoryQueueStores: memory.queueStores,
+  return { close: () => db.close(), evolution, analyzeRound, analysisStores, lockAnalysisTask, requireActiveStore, workspace, saveStore, changeStoreStatus, purgeStore, clearStoreFiles, assertDatasetStoreActive, bind, saveEntry, saveWorkspaceEntry, history, propose, resolve, resolveDemo, prioritize, attachmentExperience, matchAction, getSnapshot, rememberReply, changeMemoryStatus, changeBackgroundStatus, memoryOverview, queueMemory, memoryPending, publishMemory, organizeExplicit, memoryQueueStores: memory.queueStores,
     assistant: { lock: lockFill, target: readAssistantTarget, state: assistantState, deleteSession: deleteAssistantSession,
       propose: proposeFill, edit: editFill, editStore: editStoreFill, refresh: refreshFill, confirm: confirmFill } };
 }

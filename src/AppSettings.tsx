@@ -1,8 +1,8 @@
-import { Braces, Pencil, Plus, Settings2, Type, X } from 'lucide-react';
+import { Braces, Globe, Pencil, Plus, Settings2, Type, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { generationDefaults, isBailianKimiPro, minimumOutputTokens, supportsThinkingLevel, thinkingLevels, type ModelProtocol, type ThinkingLevel } from './modelOptions';
 import { OptionPicker, type PickerOption } from './OptionPicker';
-import type { ModelConfig, ModelDraft, SavedModel, UpdatePi } from './piApi';
+import type { ModelConfig, ModelDraft, PiStatus, SavedModel, UpdatePi } from './piApi';
 
 const key = 'shop-advisor.preferences';
 const fonts = { default: '默认字体', system: '系统无衬线', serif: '衬线字体' } as const;
@@ -47,8 +47,12 @@ export function usePreferences() {
   return { preferences, update };
 }
 
-export function AppSettings({ preferences, update, models, selectedModel, updatePi, onClose }: ReturnType<typeof usePreferences> & {
-  models: SavedModel[]; selectedModel?: string; updatePi: UpdatePi; onClose: () => void;
+const sectionHeading = { settings: 'api-heading', appearance: 'appearance-heading', 'web-search': 'search-heading' } as const;
+export type SettingsSection = keyof typeof sectionHeading;
+
+export function AppSettings({ preferences, update, models, selectedModel, webSearch, updatePi, onClose, section }: ReturnType<typeof usePreferences> & {
+  models: SavedModel[]; selectedModel?: string; webSearch: PiStatus['webSearch']; updatePi: UpdatePi; onClose: () => void;
+  section?: SettingsSection;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const backdropPressed = useRef(false);
@@ -80,6 +84,15 @@ export function AppSettings({ preferences, update, models, selectedModel, update
     element?.showModal();
     return () => element?.close();
   }, []);
+
+  useEffect(() => {
+    if (!section) return;
+    const heading = dialog.current?.querySelector<HTMLElement>(`#${sectionHeading[section]}`);
+    if (!heading) return;
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+    heading.scrollIntoView({ block: 'nearest' });
+  }, [section]);
 
   function changeAppearance(change: Partial<Appearance>) {
     const saved = update({ ...preferences, appearance: { ...preferences.appearance, ...change } });
@@ -237,6 +250,70 @@ export function AppSettings({ preferences, update, models, selectedModel, update
           </div>
         </form>}
       </section>
+      <WebSearchSettings status={webSearch} updatePi={updatePi} />
     </div>
   </dialog>;
+}
+
+function WebSearchSettings({ status, updatePi }: { status: PiStatus['webSearch']; updatePi: UpdatePi }) {
+  const [enabledOverride, setEnabledOverride] = useState<boolean>();
+  const [apiKey, setApiKey] = useState('');
+  const [busy, setBusy] = useState<'save' | 'test' | 'remove'>();
+  const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
+  const enabled = enabledOverride ?? status.enabled;
+  const canTest = Boolean(apiKey.trim() || status.hasKey);
+  const dirty = enabled !== status.enabled || Boolean(apiKey.trim());
+
+  function edit() {
+    setNotice('');
+    setError('');
+  }
+
+  async function apply(action: 'save' | 'test' | 'remove') {
+    if (busy) return;
+    setBusy(action);
+    edit();
+    try {
+      if (action === 'test') {
+        await updatePi('test-web-search', { apiKey });
+        setNotice('连接成功，可以使用联网搜索。');
+      } else {
+        const next = await updatePi('save-web-search', action === 'remove' ? { enabled: false, removeKey: true } : { enabled, apiKey });
+        setEnabledOverride(undefined);
+        setApiKey('');
+        setNotice(action === 'remove' ? '已清除密钥并关闭搜索。' : next.webSearch.enabled ? '已启用联网搜索。' : '搜索设置已保存。');
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : '联网搜索设置操作失败，请重试。');
+    } finally { setBusy(undefined); }
+  }
+
+  return <section className="settings-section" aria-labelledby="search-heading">
+    <div className="settings-model-heading">
+      <h3 id="search-heading"><Globe size={17} aria-hidden="true" />联网搜索</h3>
+      <span className="settings-model-source">{status.enabled ? '已启用' : status.hasKey ? '未启用' : '未配置'}</span>
+    </div>
+    <form className="web-search-form" onSubmit={(event) => { event.preventDefault(); void apply('save'); }}>
+      <div className="settings-model-heading">
+        <h4>Tavily</h4>
+        <label className="model-checkbox"><input type="checkbox" checked={enabled} disabled={Boolean(busy)}
+          onChange={(event) => { setEnabledOverride(event.target.checked); edit(); }} />启用联网搜索</label>
+      </div>
+      <p className="form-caption">启用后，分析助手可以按需搜索公开资料。搜索关键词将发送给 Tavily。</p>
+      <label className="field">API Key
+        <input type="password" autoComplete="new-password" value={apiKey} disabled={Boolean(busy)} maxLength={512}
+          placeholder={status.hasKey ? '留空保留已保存的密钥' : '输入 Tavily API Key'}
+          onChange={(event) => { setApiKey(event.target.value); edit(); }} />
+      </label>
+      <a className="web-search-key-link" href="https://app.tavily.com/" target="_blank" rel="noopener noreferrer">获取 Tavily API Key</a>
+      {notice && <p className="form-caption" role="status">{notice}</p>}
+      {error && <p className="form-error" role="alert">{error}</p>}
+      <div className="settings-form-actions web-search-actions">
+        {status.hasKey && <button type="button" className="text-button web-search-remove" disabled={Boolean(busy)} onClick={() => void apply('remove')}>清除密钥</button>}
+        <button type="button" className="button button-outline" disabled={!canTest || Boolean(busy)} onClick={() => void apply('test')}>{busy === 'test' ? '测试中…' : '测试连接'}</button>
+        <button type="submit" className="button button-primary" disabled={!dirty || (enabled && !canTest) || Boolean(busy)}>{busy === 'save' ? '正在保存…' : '保存设置'}</button>
+      </div>
+    </form>
+  </section>;
 }

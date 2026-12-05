@@ -48,6 +48,11 @@ function renderMarkdown(text: string) {
   }
 }
 
+export function MarkdownContent({ text }: { text: string }) {
+  const html = renderMarkdown(text);
+  return html === null ? <p>{text}</p> : <div className="message-markdown" dangerouslySetInnerHTML={{ __html: html }} />;
+}
+
 export const AnalysisMessage = memo(function AnalysisMessage({ author, text, live = false }: Message & { live?: boolean }) {
   if (!text) return null;
   const visibleText = author === 'assistant' ? analysisMessageText(text) : text;

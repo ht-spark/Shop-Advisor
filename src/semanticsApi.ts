@@ -1,4 +1,4 @@
-import type { ActionProgress, ProgressIdentity, ProgressRevision, ProgressSettings, ProgressStart } from './actionProgress';
+import type { ActionProgress, ProgressConfirmation, ProgressIdentity, ProgressRevision, ProgressSettings, ProgressStart } from './actionProgress';
 import type { ActionRecord, DraftSave, ExperienceChange, ExperienceDraft, ExperienceUse, Feedback, FeedbackRequest, ReviewInput, ReviewPlan, RoundEvolution } from './evolution';
 import type { Call, Confirmation, Report } from './demo';
 import { getAssistantClientId, getClientId } from './piApi';
@@ -35,6 +35,7 @@ export const confirmFill = (input: FillConfirm) => request<FillReceipt>('assista
 export const saveStore = (input: Pick<SemanticStore, 'name' | 'timeZone' | 'scope'> & Partial<Pick<SemanticStore, 'id' | 'version'>>) => request<SemanticStore>('store', input);
 export const changeStoreStatus = ({ id, version, scope }: SemanticStore, operation: 'delete' | 'restore') =>
   request<SemanticStore>('store-status', { id, version, scope, operation });
+export const purgeStore = ({ id, version, scope }: SemanticStore) => request<AnalysisStores>('store-purge', { id, version, scope });
 export const bindDataset = (dataset: Dataset, storeId: string) => request<DatasetBinding>('bind', {
   datasetId: dataset.id, storeId, scope: scopeFor(dataset),
   label: dataset.source.kind === 'demo' ? '咖啡店演示数据' : dataset.source.filename,
@@ -84,7 +85,7 @@ export const startActionProgress = (body: ProgressStart) => request<ActionProgre
 export const configureActionProgress = (body: ProgressSettings) => request<ActionProgress>('progress-settings', body);
 export const reviseActionProgress = (body: ProgressRevision) => request<ActionProgress>('progress-revise', body);
 export const reviewActionProgress = (body: ProgressIdentity) => request<ActionProgress>('progress-review', body);
-export const confirmActionProgress = (body: ProgressIdentity & { note?: string; reviewId: string }) => request<ActionProgress>('progress-confirm', body);
+export const confirmActionProgress = (body: ProgressConfirmation) => request<ActionProgress>('progress-confirm', body);
 export const withdrawActionProgress = (body: ProgressIdentity) => request<ActionProgress>('progress-withdraw', body);
 export const finishActionProgress = (body: Pick<ProgressIdentity, 'id' | 'storeId'>) => request<ActionProgress>('progress-finish', body);
 export const deleteActionProgress = (body: Pick<ProgressIdentity, 'id' | 'storeId'>) => request<null>('progress-delete', body);

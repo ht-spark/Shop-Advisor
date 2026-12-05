@@ -71,7 +71,7 @@ export function TaskSidebar({ flow, hidden, reading, close, create, select, mana
       </button>
       <section className="task-history" aria-labelledby="task-history-title">
         <h3 id="task-history-title">最近记录</h3>
-        {flow.tasks.length === 0 ? <p className="task-history-empty">发送消息后，分析任务会出现在这里。</p> : (
+        {flow.tasks.length > 0 && (
           <ul className="task-list" onScroll={(event) => event.currentTarget.querySelector<HTMLElement>('.task-menu:popover-open')?.hidePopover()}>
             {flow.tasks.map((task) => (
               <TaskRow key={task.id} task={task} current={!workspace && flow.task?.id === task.id} running={Boolean(flow.activities[task.id])} disabled={reading} select={select} manage={manage} />

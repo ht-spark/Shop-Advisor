@@ -1,25 +1,28 @@
 import { Settings2, Store } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { AppSettings, usePreferences } from './AppSettings';
+import { AppSettings, usePreferences, type SettingsSection } from './AppSettings';
 import { demoDataset, selectDimension } from './demo';
-import { loadDatasets, saveDataset } from './datasetStorage';
+import { deleteStoreDatasets, loadDatasets, saveDataset } from './datasetStorage';
 import { allFilters, canonicalChannel, datasetOptions, metricVersion, dimensionKeys, isDate, makeContext, metricKeys, queryMetrics, sceneKeys, timeSlots, type Context, type Dataset, type Dimension, type Filters, type Metric, type Period, type Scene, type TimeSlot } from './orders';
 import { emptyStoreDataset, profileRules, type AnalysisStores, type SemanticWorkspace } from './semantics';
-import { bindDataset, getAnalysisStores, getWorkspace, syncProgressDataset } from './semanticsApi';
+import { bindDataset, getAnalysisStores, getWorkspace, purgeStore, syncProgressDataset } from './semanticsApi';
 import { useAnalysis } from './useAnalysis';
 import { piStatus, type PiStatus, type UpdatePi } from './piApi';
 import { isThinkingLevel, supportsThinkingLevel, type ThinkingLevel } from './modelOptions';
 import { boardLibraryKey, boardOwner, defaultBoard, linkBoardDataset, readBoardLibrary, storeBoards, type BoardLibrary, type SavedBoard } from './boardLibrary';
 import { planPeriod, type DashboardPlan } from './dashboardPlan';
 import { GlobalAssistant } from './GlobalAssistant';
-import type { HelpTarget } from './assistantProtocol';
+import type { AssistantPage } from './assistantProtocol';
+import type { HelpDestination } from './assistantHelp';
 import type { SemanticSelection } from './SemanticsWorkspace';
-import type { SemanticStore } from './semantics';
+import type { SemanticStore, StoreDeletion } from './semantics';
+import { purgeStoreStorage, storeDirectoryChangeKey } from './storeStorage';
 import { removeBoardDrafts } from './boardDraft';
 import { cleanEdition } from './buildEdition';
 import { Onboarding, storeSetupHash } from './Onboarding';
 
 const ImportOrders = lazy(() => import('./ImportOrders'));
+const StoreManager = lazy(() => import('./SemanticsWorkspace').then(({ StoreManager }) => ({ default: StoreManager })));
 const Analysis = lazy(() => import('./Analysis'));
 const Dashboard = lazy(() => import('./Dashboard'));
 const selectableScenes = sceneKeys;
@@ -120,13 +123,17 @@ function Workspace({ focusOnEntry }: { focusOnEntry: boolean }) {
   const [storageError, setStorageError] = useState(false);
   const [importing, setImporting] = useState<ImportTarget>();
   const importTrigger = useRef<HTMLElement | null>(null);
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [storeManagerOpen, setStoreManagerOpen] = useState(false);
+  const storeManagerTrigger = useRef<HTMLElement | null>(null);
+  const storeManagerButton = useRef<HTMLButtonElement>(null);
+  const storeCleanup = useRef(new Map<string, Promise<void>>());
+  const [settingsOpen, setSettingsOpen] = useState<false | 'general' | SettingsSection>(false);
   const [semanticSelection, setSemanticSelection] = useState<SemanticSelection>();
   const [progress, setProgress] = useState<{ id?: string; actionId?: string }>();
   const [assistantReturn, setAssistantReturn] = useState<View>();
   const [assistantOpen, setAssistantOpen] = useState(false);
-  const [dashboardHelp, setDashboardHelp] = useState<{ target: 'import' | 'period' | 'filters' | 'boards'; id: string }>();
-  const [pi, setPi] = useState<PiStatus>({ models: [], skills: [] });
+  const [dashboardHelp, setDashboardHelp] = useState<{ target: 'overview' | 'import' | 'period' | 'boards'; id: string }>();
+  const [pi, setPi] = useState<PiStatus>({ models: [], skills: [], webSearch: { enabled: false, hasKey: false } });
   const [modelId, setModelId] = useState<string | null>(() => {
     try { return localStorage.getItem(modelPreference); } catch { return null; }
   });
@@ -147,7 +154,8 @@ function Workspace({ focusOnEntry }: { focusOnEntry: boolean }) {
   const legacyBoard = library.boards.find(({ id }) => id === location.board);
   const legacyPreset = library.presetDatasetId && bindings[library.presetDatasetId];
   const legacyOwner = legacyBoard ? boardOwner(legacyBoard, bindings, demoStoreId) : bindings[location.dataset] || legacyPreset;
-  const selectedStore = stores.find(({ id }) => id === (location.store || legacyOwner || demo?.store.id || stores[0]?.id));
+  const preferredStore = location.store || legacyOwner || demo?.store.id;
+  const selectedStore = stores.find(({ id }) => id === preferredStore) ?? stores[0];
   const storeId = selectedStore?.id;
   const scopedLibrary = storeId ? storeBoards(library, storeId, bindings, demoStoreId) : { boards: [], presetDatasetId: undefined };
   const activeBoard = scopedLibrary.boards.find(({ id }) => id === location.board);
@@ -161,7 +169,7 @@ function Workspace({ focusOnEntry }: { focusOnEntry: boolean }) {
   const imported = storeImports.find((item) => item.id === requestedDatasetId);
   const missingDataset = Boolean(requestedDatasetId && !imported);
   const emptyDataset = useMemo(() => emptyStoreDataset(selectedStore), [selectedStore]);
-  const dataset = imported ?? (demo && ((storeId === demoStoreId && !missingDataset) || !selectedStore) ? demo : emptyDataset);
+  const dataset = imported ?? (demo && storeId === demoStoreId && !missingDataset ? demo : emptyDataset);
   const workspace = storeId && semantics?.store?.id === storeId ? semantics : undefined;
   const period = scopedLocation && (typeof location.period === 'number' || (location.period.start >= dataset.range.start && location.period.end <= dataset.range.end)) ? location.period : 7;
   const rulesFor = useCallback((range: Period) => profileRules(workspace?.entries ?? [], makeContext(dataset, range, metric).current), [workspace, dataset, metric]);
@@ -200,6 +208,23 @@ function Workspace({ focusOnEntry }: { focusOnEntry: boolean }) {
     }).catch(() => { if (valid) { setStoreDirectory(undefined); setStoreLoadError(true); } });
     return () => { valid = false; };
   }, [semanticsRevision]);
+
+  useEffect(() => {
+    const changed = (event: StorageEvent) => { if (event.key === storeDirectoryChangeKey) refreshSemantics(); };
+    window.addEventListener('storage', changed);
+    window.addEventListener('focus', refreshSemantics);
+    return () => {
+      window.removeEventListener('storage', changed);
+      window.removeEventListener('focus', refreshSemantics);
+    };
+  }, [refreshSemantics]);
+
+  useEffect(() => {
+    if (loading) return;
+    for (const deletion of storeDirectory?.deletions ?? []) {
+      void cleanDeletedStore(deletion).catch(() => setStorageError(true));
+    }
+  }, [storeDirectory, loading]);
 
   useEffect(() => { void piStatus().then(setPi).catch(() => {}); }, []);
 
@@ -296,10 +321,66 @@ function Workspace({ focusOnEntry }: { focusOnEntry: boolean }) {
     update({ view: 'analysis', store: storeId, metric: context.metric });
   }
 
-  function addFirstStore() {
-    setAssistantReturn('dashboard');
-    openSemantics({ scope: 'business', manageStore: true });
-    update({ view: 'analysis' });
+  function openStoreManager(trigger?: HTMLElement) {
+    storeManagerTrigger.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    setStoreManagerOpen(true);
+  }
+
+  function closeStoreManager() {
+    setStoreManagerOpen(false);
+    requestAnimationFrame(() => {
+      const trigger = storeManagerTrigger.current;
+      (trigger?.isConnected ? trigger : storeManagerButton.current)?.focus({ preventScroll: true });
+    });
+  }
+
+  function notifyStoreChange() {
+    refreshSemantics();
+    try { localStorage.setItem(storeDirectoryChangeKey, crypto.randomUUID()); } catch { /* Refresh the directory on window focus. */ }
+  }
+
+  function saveStoreChange(store: SemanticStore) {
+    const newStore = !stores.some(({ id }) => id === store.id);
+    setStoreDirectory((current) => ({ ...current, bindings: current?.bindings ?? {},
+      stores: newStore ? [...current?.stores ?? [], store] : (current?.stores ?? []).map((item) => item.id === store.id ? store : item),
+      archived: current?.archived?.filter(({ id }) => id !== store.id) }));
+    if (!storeId) chooseStore(store.id);
+    notifyStoreChange();
+  }
+
+  function cleanDeletedStore(deletion: StoreDeletion) {
+    const existing = storeCleanup.current.get(deletion.storeId);
+    if (existing) return existing;
+    const work = (async () => {
+      flow.purgeTasks(deletion);
+      purgeStoreStorage(deletion);
+      const datasetIds = new Set(deletion.datasetIds);
+      const owner = (item: Dataset) => item.store.id === deletion.storeId || datasetIds.has(item.id);
+      setImports((current) => current.filter((item) => !owner(item)));
+      setLibrary(readBoardLibrary(localStorage, imports.filter((item) => !owner(item)), '', demoStoreId));
+      if (location.store === deletion.storeId || storeId === deletion.storeId || datasetIds.has(location.dataset)) {
+        setImporting(undefined);
+        setDashboardHelp(undefined);
+        if (progress) setProgress({});
+        if (semanticSelection) setSemanticSelection({ tab: semanticSelection.tab, scope: selectedStore?.id === deletion.storeId ? undefined : selectedStore?.scope });
+        const next = { ...location, ...boardLocation(defaultBoard), store: '', scene: 'orders' as const, metric: 'revenue' as const };
+        window.history.replaceState(null, '', hrefFor(next));
+        setLocation(next);
+      }
+      await deleteStoreDatasets(new Set([deletion.storeId]), datasetIds);
+    })().catch((reason) => { storeCleanup.current.delete(deletion.storeId); throw reason; });
+    storeCleanup.current.set(deletion.storeId, work);
+    return work;
+  }
+
+  async function deleteStore(store: SemanticStore) {
+    const directory = await purgeStore(store);
+    setStoreDirectory(directory);
+    notifyStoreChange();
+    const deletion = directory.deletions?.find(({ storeId }) => storeId === store.id);
+    if (!deletion) throw new Error('无法确认店铺删除结果，请重试。');
+    try { await cleanDeletedStore(deletion); }
+    catch { throw new Error('店铺已从服务中移除，但浏览器数据清理失败。请重试。'); }
   }
 
   function chooseStore(id: string) {
@@ -373,7 +454,15 @@ function Workspace({ focusOnEntry }: { focusOnEntry: boolean }) {
     if (!importing || item.store.id !== importing.store.id) throw new Error('订单必须导入到当前门店。');
     await bindDataset(item, importing.store.id);
     const saved = await saveDataset(item);
-    await syncProgressDataset(saved);
+    try { await syncProgressDataset(saved); }
+    catch (reason) {
+      const directory = await getAnalysisStores().catch(() => undefined);
+      if (directory?.deletions?.some(({ storeId }) => storeId === saved.store.id)) {
+        await deleteStoreDatasets(new Set([saved.store.id]), new Set([saved.id]));
+        setStoreDirectory(directory);
+      }
+      throw reason;
+    }
     syncedProgressDatasets.current.add(saved.id);
     setImports((current) => sortImports([saved, ...current.filter(({ id }) => id !== saved.id)]));
     setStorageError(false);
@@ -398,9 +487,9 @@ function Workspace({ focusOnEntry }: { focusOnEntry: boolean }) {
     closeImport();
   }
 
-  function openSettings(trigger?: HTMLElement) {
+  function openSettings(trigger?: HTMLElement, section?: SettingsSection) {
     settingsTrigger.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
-    setSettingsOpen(true);
+    setSettingsOpen(section ?? 'general');
   }
 
   function closeSettings() {
@@ -409,16 +498,25 @@ function Workspace({ focusOnEntry }: { focusOnEntry: boolean }) {
   }
 
   const pageStore = selectedStore;
-  const assistantPage = view === 'analysis' && semanticSelection
-    ? semanticSelection.tab === 'experience' || semanticSelection.tab === 'memory' ? semanticSelection.tab : 'semantics'
-    : view;
+  let assistantPage: AssistantPage = view;
+  if (view === 'analysis') {
+    if (progress) assistantPage = 'progress';
+    else if (semanticSelection) assistantPage = semanticSelection.tab === 'experience' || semanticSelection.tab === 'memory' ? semanticSelection.tab : 'semantics';
+  }
 
-  function assistantNavigate(target: HelpTarget | SemanticSelection, trigger: HTMLElement) {
-    if (target === 'settings') { openSettings(trigger); return; }
-    if (target === 'import' || target === 'period' || target === 'filters' || target === 'boards') {
+  function assistantNavigate(target: HelpDestination | SemanticSelection, trigger: HTMLElement) {
+    if (target === 'stores') { openStoreManager(trigger); return; }
+    if (target === 'settings' || target === 'appearance' || target === 'web-search') { openSettings(trigger, target); return; }
+    if (target === 'overview' || target === 'import' || target === 'period' || target === 'boards') {
       openSemantics();
       update({ view: 'dashboard' });
       setDashboardHelp({ target, id: crypto.randomUUID() });
+      return;
+    }
+    if (target === 'progress') {
+      openSemantics();
+      update({ view: 'analysis' });
+      setProgress({});
       return;
     }
     if (target === 'analysis') {
@@ -434,6 +532,7 @@ function Workspace({ focusOnEntry }: { focusOnEntry: boolean }) {
     if (!assistantReturn) setAssistantReturn(view);
     const targetStore = stores.find(({ id }) => id === locate.storeId) ?? selectedStore;
     const switched = targetStore && targetStore.id !== storeId;
+    if (locate.manageStore) openStoreManager(trigger);
     openSemantics({ ...locate, storeId: targetStore?.id, scope: targetStore?.scope ?? locate.scope, navigationId: crypto.randomUUID() });
     update(switched ? { ...boardLocation(defaultBoard), view: 'analysis', store: targetStore.id, scene: 'orders', metric: 'revenue' }
       : { view: 'analysis' });
@@ -460,14 +559,17 @@ function Workspace({ focusOnEntry }: { focusOnEntry: boolean }) {
             <a href={hrefFor({ ...location, view: 'analysis' })} aria-current={view === 'analysis' ? 'page' : undefined} onClick={(event) => navigate(event, 'analysis')}>分析与建议</a>
           </nav>
           <div className="topbar-actions">
-            <button type="button" className="button button-outline settings-toggle" aria-haspopup="dialog" aria-expanded={settingsOpen}
+            <button type="button" className="button button-outline settings-toggle" ref={storeManagerButton} aria-haspopup="dialog"
+              aria-expanded={storeManagerOpen} aria-controls={storeManagerOpen ? 'store-management' : undefined}
+              onClick={(event) => openStoreManager(event.currentTarget)}><Store size={15} aria-hidden="true" />店铺管理</button>
+          <button type="button" className="button button-outline settings-toggle" aria-haspopup="dialog" aria-expanded={Boolean(settingsOpen)}
               aria-controls={settingsOpen ? 'app-settings' : undefined} onClick={(event) => openSettings(event.currentTarget)}><Settings2 size={15} aria-hidden="true" />设置</button>
-            <GlobalAssistant key={pageStore?.id ?? 'no-store'} context={{ page: assistantPage,
+            <GlobalAssistant key={(pageStore?.id ?? 'no-store') + ":" + (storeDirectory?.deletions?.length ?? 0)} context={{ page: assistantPage,
               storeName: pageStore?.name, hasOrders: Boolean(pageStore && pageStore.id === storeId
                 && (view === 'dashboard' ? !missingDataset && dataset.orders.length : flow.analysisDataset?.orders.length)),
               periods: view === 'dashboard' && selectedStore && !missingDataset && dataset.completeDates.length ? { current: context.current, previous: context.previous } : undefined }}
-              model={model} thinkingLevel={thinkingLevel} pageStore={pageStore} stores={stores} navigate={assistantNavigate} changed={refreshSemantics}
-              open={assistantOpen} setOpen={setAssistantOpen} chooseStore={chooseStore} />
+              model={model} thinkingLevel={thinkingLevel} pageStore={pageStore} stores={stores} navigate={assistantNavigate} changed={notifyStoreChange}
+              open={assistantOpen} setOpen={setAssistantOpen} chooseStore={chooseStore} deletions={storeDirectory?.deletions} />
           </div>
         </div>
       </header>
@@ -480,7 +582,7 @@ function Workspace({ focusOnEntry }: { focusOnEntry: boolean }) {
           {(view === 'dashboard' || assistantReturn === 'dashboard') && (
             <div hidden={view !== 'dashboard'}>
             <Dashboard key={storeId ?? 'no-store'} headingRef={headingRef} active={view === 'dashboard'} help={dashboardHelp}
-              store={selectedStore} stores={stores} onSelectStore={chooseStore} storeError={storeLoadError} onAddFirstStore={addFirstStore}
+              store={selectedStore} stores={stores} onSelectStore={chooseStore} storeError={storeLoadError} onAddFirstStore={openStoreManager}
               dataset={dataset} onImport={openImport} context={context} summary={summary} dimension={dimension} available={options.dimensions} pickDimension={(dimension) => update({ dimension })}
               period={period} pickPeriod={(period) => update({ period })}
               pickMetric={(metric) => update({ metric })} onAnalyze={fromDashboard}
@@ -498,11 +600,14 @@ function Workspace({ focusOnEntry }: { focusOnEntry: boolean }) {
               updatePi={updatePi} refreshSemantics={refreshSemantics} openSettings={openSettings} importOrders={(trigger) => openImport(undefined, trigger)}
               semantics={semanticSelection} onSemantics={openSemantics} onSemanticsReturn={returnFromSemantics}
               progress={progress} onProgress={setProgress} returnLabel={assistantReturn === 'dashboard' ? '返回看经营' : undefined}
-              semanticsRevision={semanticsRevision} />
+              semanticsRevision={semanticsRevision} openStoreManager={openStoreManager} />
           )}
         </Suspense>
       )}
-      {settingsOpen && <AppSettings {...settings} models={pi.models} selectedModel={model?.id} updatePi={updatePi} onClose={closeSettings} />}
+      {storeManagerOpen && <Suspense fallback={null}><StoreManager stores={stores} deletedStores={storeDirectory?.archived ?? []}
+        storeId={storeId} close={closeStoreManager} changed={saveStoreChange} refresh={refreshSemantics} purge={deleteStore} loadError={storeLoadError} /></Suspense>}
+      {settingsOpen && <AppSettings {...settings} section={settingsOpen === 'general' ? undefined : settingsOpen}
+        models={pi.models} selectedModel={model?.id} webSearch={pi.webSearch} updatePi={updatePi} onClose={closeSettings} />}
       {importing && <Suspense fallback={null}><ImportOrders store={importing.store} datasets={imports.filter(({ id, store }) => store.id === importing.store.id && (!bindings[id] || bindings[id] === store.id))}
         targetName={importing.boardId ? library.boards.find(({ id }) => id === importing.boardId)?.name ?? '默认预设' : '行动回看'}
         onClose={closeImport} onActivate={activateImport} onSave={finishImport} /></Suspense>}

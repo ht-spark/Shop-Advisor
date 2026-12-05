@@ -3,6 +3,11 @@ import type { actionFor, Call, Report } from './demo';
 import type { ActionRecord } from './evolution';
 import type { Context, Dimension } from './orders';
 
+export const intentTool = 'understand_intent';
+export const delegationTool = 'delegate_tasks';
+export const subtaskTrace = 'analysis_subtask';
+export const evidenceTool = 'use_analysis_evidence';
+
 export type TraceCall = Omit<Call, 'id' | 'status' | 'output'> & {
   id: string;
   status: Call['status'] | 'running' | 'cancelled';
@@ -61,7 +66,14 @@ export function showTrace(roundId: string, callId?: string) {
   if (!(section instanceof HTMLDetailsElement)) return;
   section.open = true;
   const call = callId && (document.getElementById(`analysis-call-${callId}`) ?? document.getElementById(`analysis-action-${callId}`));
-  if (call instanceof HTMLDetailsElement) call.open = true;
+  if (call instanceof HTMLDetailsElement) {
+    call.open = true;
+    let ancestor = call.parentElement?.closest('details');
+    while (ancestor instanceof HTMLDetailsElement && ancestor !== section && section.contains(ancestor)) {
+      ancestor.open = true;
+      ancestor = ancestor.parentElement?.closest('details');
+    }
+  }
   const target = (call || section).querySelector('summary');
   target?.focus({ preventScroll: true });
   target?.scrollIntoView({ block: 'nearest' });

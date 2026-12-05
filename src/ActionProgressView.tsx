@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Activity, ArrowLeft, ArrowRight, RefreshCw, Trash2 } from 'lucide-react';
-import type { ActionProgress, ProgressVersion } from './actionProgress';
-import type { ActionRecord, ReviewPlan } from './evolution';
-import { formatMetric, formatRange, metrics, shiftDate } from './orders';
+import { progressMetrics as metricNames, type ActionProgress, type ProgressVersion } from './actionProgress';
+import type { ActionRecord, ReviewMeasurement } from './evolution';
+import { formatMetric, formatRange, shiftDate } from './orders';
 import { configureActionProgress, confirmActionProgress, deleteActionProgress, finishActionProgress, getActionProgress, reviewActionProgress, reviseActionProgress, startActionProgress, withdrawActionProgress } from './semanticsApi';
 
-const metricNames = { ...metrics, bundle_share: '组合订单占比' };
 const evaluation = { met: '达预期', unmet: '未达预期', insufficient: '数据不足' };
 const errorMessage = (error: unknown) => error instanceof Error ? error.message : '操作失败，请重试。';
 
@@ -174,13 +173,9 @@ function ProgressDetail({ item, version, update, open, follow, experience, impor
   const { action, outcome } = version;
   const latest = version.reviews.at(-1)?.review;
   const [busy, setBusy] = useState(false);
+  const [reviewing, setReviewing] = useState(false);
   const [error, setError] = useState('');
   const [frequency, setFrequency] = useState(item.frequency);
-  const [metric, setMetric] = useState<ReviewPlan['metric']>(action.reviewPlan?.metric ?? (action.plan.watch.includes('组合订单占比') ? 'bundle_share' : 'orders'));
-  const [target, setTarget] = useState(action.reviewPlan?.target?.toString() ?? '');
-  const [sideName, setSideName] = useState(version.side?.[0]?.name ?? '');
-  const [sideValue, setSideValue] = useState(version.side?.[0]?.actual.toString() ?? '');
-  const [sideLimit, setSideLimit] = useState(version.side?.[0]?.target?.toString() ?? '');
   const [title, setTitle] = useState(action.plan.title);
   const [detail, setDetail] = useState(followUp?.suggestion?.slice(0, 1000) || action.plan.detail);
   const [change, setChange] = useState('');
@@ -189,6 +184,9 @@ function ProgressDetail({ item, version, update, open, follow, experience, impor
   const [date, setDate] = useState(item.scope === 'demo' && !action.executedOn && current.executedOn
     ? shiftDate(current.executedOn, item.frequency) : '');
   const locked = item.ended || Boolean(outcome && outcome.state !== 'withdrawn');
+  const canConfirm = Boolean(action.executedOn && (!locked || outcome?.state === 'pending'));
+  const verifiedReview = latest?.evaluation === 'met' && latest.id === action.review?.id ? latest : undefined;
+  const confirmByOwner = outcome?.state === 'pending' ? outcome.method === 'owner' : !verifiedReview;
 
   async function write(operation: () => Promise<ActionProgress>, focusNew = false) {
     setBusy(true);
@@ -202,16 +200,27 @@ function ProgressDetail({ item, version, update, open, follow, experience, impor
   }
   function saveSettings(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    void write(() => configureActionProgress({ ...identity, frequency, metric, target: target === '' ? undefined : Number(target),
-      side: sideName.trim() ? [{ name: sideName.trim(), actual: Number(sideValue), target: sideLimit === '' ? undefined : Number(sideLimit), operator: 'max' }] : undefined }));
+    void write(() => configureActionProgress({ ...identity, frequency }));
+  }
+  async function reviewNow() {
+    setReviewing(true);
+    try { await write(() => reviewActionProgress(identity)); }
+    finally { setReviewing(false); }
+  }
+  function confirmEffective() {
+    const confirmation = !confirmByOwner && verifiedReview ? { reviewId: verifiedReview.id } : { method: 'owner' as const };
+    void write(() => confirmActionProgress({ ...identity, ...confirmation, note: feedback }));
   }
   function saveRevision(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     void write(() => reviseActionProgress({ ...identity, roundId: followUp?.roundId, plan: { title, detail }, change }), true);
   }
-  function value(review: NonNullable<typeof latest>, amount: number | null | undefined) {
+  function value(review: ReviewMeasurement, amount: number | null | undefined) {
     if (amount == null) return '—';
     return review.metric === 'bundle_share' ? amount.toFixed(1) + '%' : formatMetric(review.metric, amount);
+  }
+  function targetValue(review: ReviewMeasurement) {
+    return review.target === undefined ? '—' : (review.direction === 'max' ? '≤ ' : '≥ ') + value(review, review.target);
   }
 
   return <>
@@ -225,8 +234,8 @@ function ProgressDetail({ item, version, update, open, follow, experience, impor
       <details><summary>原分析与依据</summary><p>{item.title}</p><p>{item.finding}</p></details>
       <div className="chip-group">
         <button type="button" className="button button-outline" disabled={busy} onClick={() => { if (!follow(item, version)) setError('原分析任务暂不可用。'); }}>继续追问</button>
-        {action.executedOn && !locked && <button type="button" className="button button-outline" disabled={busy} onClick={() => void write(() => reviewActionProgress(identity))}>
-          <RefreshCw size={14} aria-hidden="true" />立即回看</button>}
+        {action.executedOn && !locked && <button type="button" className="button button-outline" disabled={busy} onClick={() => void reviewNow()}>
+          <RefreshCw size={14} aria-hidden="true" />{reviewing ? '正在回看…' : '立即回看'}</button>}
         {item.scope === 'business' && importOrders && !locked && <button type="button" className="button button-outline" onClick={(e) => importOrders(e.currentTarget)}>导入后续订单</button>}
       </div>
       {!action.executedOn && !item.ended && <form className="progress-controls" onSubmit={(event) => {
@@ -237,33 +246,32 @@ function ProgressDetail({ item, version, update, open, follow, experience, impor
     </section>
     {!locked && <details className="progress-section"><summary>回看设置 · 每 {item.frequency} 天</summary>
       <form className="progress-controls" onSubmit={saveSettings}>
-        <label className="field">回看频率（天）<input type="number" min="1" max="90" required value={frequency} onChange={(e) => setFrequency(e.target.valueAsNumber || 0)} /></label>
-        <label className="field">观察指标<select value={metric} onChange={(e) => setMetric(e.target.value as typeof metric)}>{Object.entries(metricNames).map(([id, text]) => <option key={id} value={id}>{text}</option>)}</select></label>
-        <label className="field">最低目标（默认用基线）<input type="number" min="0" step="any" value={target} onChange={(e) => setTarget(e.target.value)} /></label>
-        <label className="field">补录副指标<input value={sideName} onChange={(e) => setSideName(e.target.value)} placeholder="如损耗（件）" maxLength={80} /></label>
-        {sideName.trim() && <><label className="field">副指标实测<input type="number" step="any" required value={sideValue} onChange={(e) => setSideValue(e.target.value)} /></label>
-          <label className="field">副指标上限<input type="number" step="any" value={sideLimit} onChange={(e) => setSideLimit(e.target.value)} /></label></>}
+        <label className="field">每隔几天回看一次<input type="number" min="1" max="90" required value={frequency || ''} onChange={(e) => setFrequency(e.target.valueAsNumber || 0)} /></label>
         <button type="submit" className="button button-primary" disabled={busy}>保存设置</button>
       </form></details>}
     <section className="progress-section" aria-label="回看记录"><h2>指标回看</h2>
-      {!version.reviews.length && <p className="semantic-meta">完整观察期结束后可回看。</p>}
+      {!version.reviews.length && <p className="semantic-meta">{outcome?.method === 'owner' && outcome.state !== 'withdrawn'
+        ? '效果由店主确认。' : '完整观察期结束后可回看。'}</p>}
       {version.reviews.length > 0 && <div className="table-scroll"><table className="result-table"><thead><tr><th>观察期</th><th>指标</th><th>基线</th><th>目标</th><th>实测</th><th>结果</th></tr></thead>
-        <tbody>{[...version.reviews].reverse().map(({ window, review, gap }) => <tr key={window}>
-          <th scope="row">{review ? formatRange(review.observation.period, true) : window}</th>
-          {review ? <><td>{metricNames[review.metric]}</td><td>{value(review, review.baseline.value)}</td><td>{value(review, review.target)}</td><td>{value(review, review.observation.value)}</td>
+        <tbody>{[...version.reviews].reverse().map(({ window, observation, review, gap }) => <tr key={window}>
+          <th scope="row">{review ? formatRange(review.observation.period, true) : observation ? formatRange(observation, true) : window}</th>
+          {review ? <><td>{metricNames[review.metric]}</td><td>{value(review, review.baseline.value)}</td><td>{targetValue(review)}</td><td>{value(review, review.observation.value)}</td>
             <td>{evaluation[review.evaluation]} · 覆盖 {review.observation.coverage.covered}/{review.observation.coverage.total} 天</td></> : <td colSpan={5}>{gap}</td>}</tr>)}</tbody></table></div>}
       {version.reviews.some(({ review }) => review) && <details><summary>回看数据来源与明细</summary><ul className="progress-history">
-        {[...version.reviews].reverse().flatMap(({ review }) => review ? [<li key={review.id}><strong>{formatRange(review.observation.period, true)}</strong>
+        {[...version.reviews].reverse().flatMap(({ review, method, summary, unmeasured, supporting }) => review ? [<li key={review.id}><strong>{formatRange(review.observation.period, true)}</strong>
+          {method && <p className="semantic-meta">{method === 'model' ? '智能体调用订单工具' : '本地规则查询'}</p>}
+          {summary && <p>{summary}</p>}
           <p>基线 {formatRange(review.baseline.period, true)} · {review.baseline.label} · 覆盖 {review.baseline.coverage.covered}/{review.baseline.coverage.total} 天</p>
           <p>观察期 · {review.observation.label} · 覆盖 {review.observation.coverage.covered}/{review.observation.coverage.total} 天</p>
           {review.gaps.map((gap) => <p key={gap}>{gap}</p>)}
+          {supporting?.map((metric) => <p key={metric.metric}>{metricNames[metric.metric]} · {metric.evaluation === 'insufficient'
+            ? metric.gaps.join(' ')
+            : '基线 ' + value(metric, metric.baseline.value) + ' · 目标 ' + targetValue(metric) + ' · 实测 ' + value(metric, metric.observation.value)}</p>)}
+          {!!unmeasured?.length && <p>暂无实测数据 · {unmeasured.join('、')}</p>}
           {review.side.map((side) => <p key={side.name}>{side.name} · 店主补录 {side.actual}{side.target === undefined ? '' : ' · 上限 ' + side.target}</p>)}</li>] : [])}
       </ul></details>}
-      {latest?.evaluation === 'met' && latest.id === action.review?.id && (!locked || outcome?.state === 'pending') && <form className="progress-controls" onSubmit={(event) => {
-        event.preventDefault();
-        void write(() => confirmActionProgress({ ...identity, reviewId: latest.id, note: feedback }));
-      }}><label className="field">效果补充（可选）<input maxLength={800} value={feedback} onChange={(event) => setFeedback(event.target.value)} /></label>
-        <button type="submit" className="button button-primary" disabled={busy}>{outcome?.state === 'pending' ? '重试入库' : '确认有效'}</button></form>}
+      {canConfirm && verifiedReview && <div className="progress-controls"><label className="field">效果补充（可选）
+        <input maxLength={800} value={feedback} onChange={(event) => setFeedback(event.target.value)} /></label></div>}
       {outcome?.entryId && outcome.state !== 'withdrawn' && <div className="chip-group"><button type="button" className="button button-outline" onClick={() => experience(outcome.entryId!, item)}>
         {outcome.state === 'review' ? '查看待复核经验' : '查看入库经验'}</button><button type="button" className="text-button" disabled={busy} onClick={() => void write(() => withdrawActionProgress(identity))}>撤回有效确认</button></div>}
     </section>
@@ -274,8 +282,12 @@ function ProgressDetail({ item, version, update, open, follow, experience, impor
         <label className="field">调整原因<input required maxLength={400} value={change} onChange={(event) => setChange(event.target.value)} /></label>
         <button type="submit" className="button button-primary" disabled={busy}>保存新版</button>
       </form></details>}
-    <div className="chip-group">{!item.ended && <button type="button" className="text-button" disabled={busy} onClick={() => void write(() => finishActionProgress(identity))}>结束跟踪</button>}
+    <div className="chip-group">
+      {canConfirm && <button type="button" className="button button-primary" disabled={busy} onClick={confirmEffective}
+        aria-describedby={confirmByOwner ? 'owner-confirm-help' : undefined}>{outcome?.state === 'pending' ? '重试入库' : '确认有效'}</button>}
+      {!item.ended && <button type="button" className="text-button" disabled={busy} onClick={() => void write(() => finishActionProgress(identity))}>结束跟踪</button>}
       <button type="button" className="text-button progress-delete" disabled={busy} onClick={remove}><Trash2 size={16} aria-hidden="true" />删除跟踪记录</button></div>
+    {canConfirm && confirmByOwner && <p id="owner-confirm-help" className="semantic-meta">可直接入库，效果来源标记为「店主确认」。</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
   </>;
 }

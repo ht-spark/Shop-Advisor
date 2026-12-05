@@ -201,13 +201,13 @@ export function StoreEditor({ store, scope, close, onSaved, save = saveStore, su
   save?: typeof saveStore; submitLabel?: string;
 }) {
   const [name, setName] = useState(store?.name ?? '');
-  const [timeZone, setTimeZone] = useState(store?.timeZone ?? '');
+  const [timeZone, setTimeZone] = useState(store ? store.timeZone : 'Asia/Shanghai');
   const [version, setVersion] = useState(store?.version);
   const [latest, setLatest] = useState<SemanticStore>();
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
-  const dirty = name !== (store?.name ?? '') || timeZone !== (store?.timeZone ?? '');
+  const dirty = name !== (store?.name ?? '') || timeZone !== (store ? store.timeZone : 'Asia/Shanghai');
   function dismiss() { if (!saving && (!dirty || window.confirm('放弃未保存的修改？'))) close(); }
   useEffect(() => {
     const element = dialog.current;
@@ -232,7 +232,7 @@ export function StoreEditor({ store, scope, close, onSaved, save = saveStore, su
       {store?.assistantSources?.length ? <details className="semantic-source"><summary>来源 全局助手</summary>
         {store.assistantSources.map(({ label, excerpt, location }, index) => <p key={index}>{label} {location} <q>{excerpt}</q></p>)}</details> : null}
       <div className="semantic-fields"><label className="field">门店名称<input value={name} onChange={(event) => setName(event.target.value)} required maxLength={120} disabled={saving} /></label>
-        <label className="field">门店时区<input value={timeZone} placeholder="例如 Asia/Shanghai" onChange={(event) => setTimeZone(event.target.value)} required maxLength={80} disabled={saving} /></label></div>
+        <label className="field">门店时区<input value={timeZone} placeholder="例如 Asia/Shanghai" onChange={(event) => setTimeZone(event.target.value)} required={scope === 'business'} maxLength={80} disabled={saving} /></label></div>
       {error && <p className="form-error" role="alert">{error}</p>}
       {latest && <p>当前版本 v{latest.version} · {latest.name} · {latest.timeZone} <button type="button" className="text-button" onClick={() => { setVersion(latest.version); setLatest(undefined); }}>以当前版本继续</button></p>}
       <div className="task-dialog-actions"><button type="button" className="button button-outline" disabled={saving} onClick={dismiss}>取消</button>
@@ -241,9 +241,9 @@ export function StoreEditor({ store, scope, close, onSaved, save = saveStore, su
   </dialog>;
 }
 
-function StoreManager({ scope, stores, deletedStores, storeId, close, changed, refresh }: {
-  scope: DataScope; stores: SemanticStore[]; deletedStores: SemanticStore[]; storeId?: string; close: () => void;
-  changed: (store: SemanticStore, operation: 'save' | 'delete' | 'restore') => void; refresh: () => void;
+export function StoreManager({ stores, deletedStores, storeId, close, changed, refresh, purge, loadError }: {
+  stores: SemanticStore[]; deletedStores: SemanticStore[]; storeId?: string; close: () => void;
+  changed: (store: SemanticStore) => void; refresh: () => void; purge: (store: SemanticStore) => Promise<void>; loadError: boolean;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -268,10 +268,10 @@ function StoreManager({ scope, stores, deletedStores, storeId, close, changed, r
     setError('');
     setNotice('');
     try {
-      const updated = await changeStoreStatus(store, operation);
-      changed(updated, operation);
+      if (operation === 'delete') await purge(store);
+      else changed(await changeStoreStatus(store, 'restore'));
       setTarget(undefined);
-      setNotice(operation === 'delete' ? '门店已删除。' : '门店已恢复。');
+      setNotice(operation === 'delete' ? '店铺及关联数据已永久删除。' : '店铺已恢复。');
       heading.current?.focus();
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : '无法更新门店。');
@@ -284,7 +284,7 @@ function StoreManager({ scope, stores, deletedStores, storeId, close, changed, r
 
   function describe(store: SemanticStore) {
     const duplicate = [...stores, ...deletedStores].some((item) => item.id !== store.id && item.name === store.name);
-    return [store.timeZone || '时区未设置', duplicate && store.id.slice(0, 8), storeId === store.id && '当前维护'].filter(Boolean).join(' · ');
+    return [store.scope === 'demo' ? '演示数据' : '经营数据', store.timeZone, duplicate && store.id.slice(0, 8), storeId === store.id && '当前维护'].filter(Boolean).join(' · ');
   }
 
   function cancel() {
@@ -298,23 +298,24 @@ function StoreManager({ scope, stores, deletedStores, storeId, close, changed, r
   }
 
   return <>
-    <dialog ref={dialog} className="task-dialog semantics-dialog store-management" aria-labelledby="store-management-title"
+    <dialog ref={dialog} className="task-dialog semantics-dialog store-management" id="store-management" aria-labelledby="store-management-title"
       onCancel={(event) => { event.preventDefault(); cancel(); }}>
       <header className="store-management-heading">
-        <h2 id="store-management-title" ref={heading} tabIndex={-1}>门店管理</h2>
+        <h2 id="store-management-title" ref={heading} tabIndex={-1}>店铺管理</h2>
         <button type="button" className="button button-primary" disabled={busy || Boolean(target)} onClick={() => setEditor({})}>
-          <Plus size={16} aria-hidden="true" />新增门店
+          <Plus size={16} aria-hidden="true" />新增店铺
         </button>
       </header>
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert" className="form-error">{error}</p>}
+      {loadError && <p role="alert">无法读取店铺。 <button type="button" className="text-button" onClick={refresh}>重试</button></p>}
       {target ? <section className="store-management-confirm" aria-label="确认删除门店">
         <h3>删除「{target.name}」？</h3>
-        <p>删除后，门店会从选择列表移除，暂停该门店的分析。订单、档案和历史记录会保留，可在「已删除门店」恢复。</p>
+        <p>将永久删除这家店铺的上传数据、看板、分析和助手会话、记忆、业务背景、经验与进度记录。此操作无法撤销。</p>
         <div className="task-dialog-actions">
           <button type="button" className="button button-outline" ref={cancelDelete} disabled={busy} onClick={cancel}>取消</button>
           <button type="button" className="button task-delete-confirm" disabled={busy} onClick={() => void update(target, 'delete')}>
-            {busy ? '正在删除' : '确认删除'}
+            {busy ? '正在删除…' : '永久删除'}
           </button>
         </div>
       </section> : <>
@@ -329,17 +330,19 @@ function StoreManager({ scope, stores, deletedStores, storeId, close, changed, r
           </li>)}
         </ul> : <p>还没有门店。</p>}
         {deletedStores.length > 0 && <details className="semantic-revisions">
-          <summary><ChevronDown size={15} aria-hidden="true" />已删除门店</summary>
+          <summary><ChevronDown size={15} aria-hidden="true" />以前移除的店铺</summary>
           <ul className="store-management-list">{deletedStores.map((store) => <li key={store.id}>
             <div><strong>{store.name}</strong><p>{describe(store)}</p></div>
             <button type="button" className="text-button" aria-label={`恢复 ${store.name}`} disabled={busy} onClick={() => void update(store, 'restore')}>恢复</button>
+            <button type="button" className="text-button task-menu-delete" disabled={busy} data-delete-store={store.id}
+              onClick={() => { setError(''); setNotice(''); setTarget(store); }}>永久删除</button>
           </li>)}</ul>
         </details>}
       </>}
       <div className="task-dialog-actions"><button type="button" className="button button-outline" disabled={busy} onClick={close}>关闭</button></div>
     </dialog>
-    {editor && <StoreEditor scope={scope} store={editor.store} close={() => setEditor(undefined)} onSaved={(saved) => {
-      changed(saved, 'save');
+    {editor && <StoreEditor scope={editor.store?.scope ?? 'business'} store={editor.store} close={() => setEditor(undefined)} onSaved={(saved) => {
+      changed(saved);
       setEditor(undefined);
       setNotice('门店已保存。');
     }} />}
@@ -474,11 +477,11 @@ function EntryDeleteDialog({ entry, close, remove }: { entry: SemanticEntry; clo
 }
 
 export default function SemanticsWorkspace({ dataset, selection, close, changed, showTask, sidebar, openExperience, revision, modelId,
-  activeStore, storeOptions, selectStore, returnLabel = '返回分析' }: {
+  activeStore, storeOptions, selectStore, openStoreManager, returnLabel = '返回分析' }: {
   dataset: Dataset; selection: SemanticSelection; close: () => void; changed: () => void; showTask: ShowTask; sidebar?: ReactNode;
   openExperience: (selection: SemanticSelection) => void;
   revision?: number; modelId?: string; returnLabel?: string;
-  activeStore?: SemanticStore; storeOptions: PickerOption<string>[]; selectStore: (id: string) => void;
+  activeStore?: SemanticStore; storeOptions: PickerOption<string>[]; selectStore: (id: string) => void; openStoreManager: (trigger?: HTMLElement) => void;
 }) {
   const library = selection.tab === 'experience';
   const memoryPage = selection.tab === 'memory';
@@ -499,7 +502,6 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
   const [busy, setBusy] = useState<string>();
   const [useRecords, setUseRecords] = useState<ExperienceUse[]>([]);
   const [feedbackHistory, setFeedbackHistory] = useState<Feedback[]>([]);
-  const [managingStores, setManagingStores] = useState(Boolean(selection.manageStore));
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [binding, setBinding] = useState(false);
@@ -587,32 +589,6 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
     setNotice(memoryPage ? '' : message);
     setRefresh((value) => value + 1);
     changed();
-  }
-  function updateStore(updated: SemanticStore, operation: 'save' | 'delete' | 'restore') {
-    const selecting = operation === 'save' && !stores.some(({ id }) => id === updated.id)
-      || operation === 'restore' && !store;
-    const removing = operation === 'delete' && store?.id === updated.id;
-    if (selecting || removing) {
-      if (selecting) selectStore(updated.id);
-      setSearch('');
-      setKind('');
-      setStatus('');
-    }
-    setWorkspace((current) => {
-      if (!current) return current;
-      const remove = ({ id }: SemanticStore) => id !== updated.id;
-      const currentDeleted = operation === 'delete' && current.binding?.storeId === updated.id;
-      return {
-        ...current,
-        stores: [...current.stores.filter(remove), ...(!updated.deletedAt ? [updated] : [])],
-        deletedStores: [...(current.deletedStores ?? []).filter(remove), ...(updated.deletedAt ? [updated] : [])],
-        store: selecting || removing ? undefined : current.store?.id === updated.id ? updated : current.store,
-        entries: selecting || removing ? [] : current.entries,
-        binding: currentDeleted ? undefined : current.binding,
-        deletedBinding: currentDeleted || current.deletedBinding,
-      };
-    });
-    reload(operation === 'delete' ? '门店已删除。' : operation === 'restore' ? '门店已恢复。' : '门店已保存。');
   }
   async function link() {
     if (!store) return;
@@ -721,7 +697,7 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
             summary={activeStore?.name ?? '选择门店'} icon={<Store size={16} aria-hidden="true" />}
             options={storeOptions} onChange={selectStore} />
           {!library && !memoryPage && <button type="button" className={workspace && !workspace.binding ? 'button button-primary' : 'button button-outline'}
-            disabled={loading} onClick={() => setManagingStores(true)}><Settings2 size={16} aria-hidden="true" />门店管理</button>}
+            disabled={loading} onClick={(event) => openStoreManager(event.currentTarget)}><Settings2 size={16} aria-hidden="true" />门店管理</button>}
         </div>
       </header>
 
@@ -798,8 +774,6 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
           }[tab]}</p>}
       </div>}
     </div>
-    {managingStores && !loading && <StoreManager scope={scope} stores={stores} deletedStores={workspace?.deletedStores ?? []} storeId={store?.id}
-      close={() => setManagingStores(false)} changed={updateStore} refresh={() => setRefresh((value) => value + 1)} />}
     {deleting && <EntryDeleteDialog entry={deleting} close={() => setDeleting(undefined)} remove={async () => {
       if (!experienceKinds.includes(deleting.kind)) return updateEntryDeletion(deleting, 'delete');
       await updateExperience(deleting, 'delete');

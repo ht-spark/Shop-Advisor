@@ -110,6 +110,7 @@ export const reviewAction = (report: Report) => demoSamples().reviewAction(repor
 
 export type Call = {
   id?: string;
+  parentId?: string;
   requested?: Record<string, unknown>;
   experience?: SemanticSnapshot['entries'][number]['entry'];
   retryOf?: string;
@@ -136,6 +137,8 @@ export type Report = {
   calls: Call[];
   semantics?: SemanticSnapshot;
   proposedAction?: ActionPlan;
+  diagnosisEvidenceId?: string;
+  diagnosisOnly?: boolean;
 };
 
 export function selectDimension(context: Context, summary: Summary): Dimension {
@@ -213,7 +216,7 @@ export type ActionStatus = keyof typeof actionStatuses;
 export type Confirmation = 'stockout' | 'stock-ok';
 
 function baseAction(report: Report, confirmation?: Confirmation): ActionPlan {
-  if (report.proposedAction && report.detailStatus === 'ok' && isComparable(report.summary) && confirmation !== 'stock-ok') return report.proposedAction;
+  if (report.proposedAction && confirmation !== 'stock-ok' && (report.proposedAction.type === '先核查' || report.detailStatus === 'ok' && isComparable(report.summary))) return report.proposedAction;
   if (!isComparable(report.summary)) {
     return { type: '先核查', title: '补齐可比日期的订单', detail: '核对收银系统的导出日期，补齐待确认的日期后重新比较。', when: '重新导入并确认覆盖后', watch: '营业额和订单量' };
   }
@@ -231,7 +234,9 @@ function baseAction(report: Report, confirmation?: Confirmation): ActionPlan {
     return { type: '先核查', title: '核对接单和营业安排', detail: '回看所选周期的营业时间和各渠道接单记录，确认是否出现暂停营业或下架。', when: '下一个可比周期结束后', watch: '分项订单量' };
   }
   if (confirmation === 'stockout') {
-    return { type: '小范围试做', title: '在下滑时段前小批量补货', detail: `接下来 3 个可比营业日，少量补齐提前售罄的商品，记录售罄时间和剩余件数。${report.semantics?.entries.some(({ entry }) => entry.kind === 'constraint' && /每天只能安排一次补货/.test(entry.description)) ? '使用当天唯一一次补货。' : ''}`, when: '试做 3 个可比营业日后', watch: '时段订单量、售罄时间与损耗' };
+    return { type: '小范围试做', title: '在下滑时段前小批量补货', detail: `高峰前少量补齐提前售罄的商品，记录售罄时间和剩余件数。${report.semantics?.entries.some(({ entry }) => entry.kind === 'constraint' && /每天只能安排一次补货/.test(entry.description)) ? '使用当天唯一一次补货。' : ''}`,
+      reason: '店主已核实热销品曾提前售罄。', scope: '下滑时段的相关商品，接下来 3 个可比营业日。',
+      when: '试做 3 个可比营业日后', watch: '时段订单量、售罄时间与损耗', stopCondition: '损耗上升或供给跟不上时停止并调整补货量。' };
   }
   if (confirmation === 'stock-ok') {
     return { type: '先核查', title: '核对该时段的外卖接单状态', detail: '检查是否有暂停接单、缩短营业时间或临时下架的情况。', when: '核对接单记录后', watch: '时段订单量' };
@@ -241,7 +246,7 @@ function baseAction(report: Report, confirmation?: Confirmation): ActionPlan {
 
 export function actionDecision(report: Report, reason?: Confirmation, matched: RecallCandidate[] = []): ActionDecision {
   const defaultAction = baseAction(report, reason);
-  const eligible = report.detailStatus === 'ok' && Boolean(report.proposedAction || reason && defaultAction.title !== baseAction(report).title);
+  const eligible = report.detailStatus === 'ok' && Boolean(report.proposedAction?.type === '小范围试做' || reason && defaultAction.title !== baseAction(report).title);
   const selected = eligible ? matched.find(({ status, entry }) => status === 'matched'
     && (!entry.positive || reason === 'stockout' || !reason && Boolean(report.proposedAction))
     && (entry.positive || !entry.actionKey || entry.actionKey === defaultAction.title)) : undefined;

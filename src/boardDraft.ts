@@ -27,13 +27,13 @@ export function writeBoardDraft(key: string, draft?: BoardDraft) {
   } catch { /* Keep the draft in memory while this page is open. */ }
 }
 
-export function removeBoardDrafts(store: string, board: string) {
-  const prefix = prefixFor(store, board);
+export function removeBoardDrafts(store: string, board?: string) {
+  const prefix = board === undefined ? `shop-advisor.board-draft/${encodeURIComponent(store)}/` : prefixFor(store, board);
   for (const key of drafts.keys()) if (key.startsWith(prefix)) drafts.delete(key);
   try {
     for (let index = sessionStorage.length - 1; index >= 0; index--) {
       const key = sessionStorage.key(index);
       if (key?.startsWith(prefix)) sessionStorage.removeItem(key);
     }
-  } catch { /* The in-memory drafts have already been removed. */ }
+  } catch (reason) { if (board === undefined) throw reason; }
 }

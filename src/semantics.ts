@@ -4,7 +4,8 @@ import { includesDate, slotBounds, type Context, type DateRange, type Dataset, t
 
 export type DataScope = 'demo' | 'business';
 export type SemanticStore = { id: string; name: string; timeZone: string; scope: DataScope; version: number; updatedAt: string; deletedAt?: string; assistantSources?: AssistantSource[] };
-export type AnalysisStores = { stores: SemanticStore[]; bindings: Record<string, string> };
+export type StoreDeletion = { storeId: string; datasetIds: string[]; taskIds: string[]; sessionIds: string[] };
+export type AnalysisStores = { stores: SemanticStore[]; bindings: Record<string, string>; archived?: SemanticStore[]; deletions?: StoreDeletion[] };
 const emptyDatasetPrefix = 'store-empty-';
 export const emptyStoreDatasetId = (storeId: string) => emptyDatasetPrefix + storeId;
 export const isEmptyStoreDataset = (datasetId: string) => datasetId.startsWith(emptyDatasetPrefix);

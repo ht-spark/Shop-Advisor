@@ -43,3 +43,22 @@ export async function saveDataset(dataset: Dataset): Promise<Dataset> {
     database.close();
   }
 }
+
+export async function deleteStoreDatasets(storeIds: ReadonlySet<string>, datasetIds: ReadonlySet<string>) {
+  const database = await openDatabase();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction(table, 'readwrite');
+      const cursor = transaction.objectStore(table).openCursor();
+      cursor.onsuccess = () => {
+        const row = cursor.result;
+        if (!row) return;
+        const dataset = row.value as Dataset;
+        if (datasetIds.has(dataset.id) || storeIds.has(dataset.store?.id)) row.delete();
+        row.continue();
+      };
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(transaction.error);
+    });
+  } finally { database.close(); }
+}

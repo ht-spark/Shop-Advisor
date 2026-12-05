@@ -9,24 +9,25 @@ import type { DashboardCatalog, DashboardPlan } from './dashboardPlan';
 import { analysisMessageText } from './analysisCopy';
 import type { NativeEvent } from '../nativeWorkspace';
 import type { AssistantEvent, AssistantRequest } from './assistantProtocol';
+import type { WebSearchStatus } from '../webSearch';
 
 export type ModelConfig = GenerationOptions & { endpoint: string; model: string; vision: boolean; protocol: ModelProtocol };
 export type SavedModel = ModelConfig & { id: string; hasKey: boolean };
 export type ModelDraft = ModelConfig & { id?: string; apiKey: string };
 export type PiHistory = { author: 'user' | 'assistant'; text: string }[];
-export type Clarification = { id: string; question: string; options: { label: string; value: string }[] };
+export type Clarification = { id: string; question: string; options: { label: string; value: string }[]; multiple?: boolean };
 export type PiClarification = Clarification & { report?: Report; calls: Call[]; skill?: string };
 export type SkillInfo = { name: string; description: string };
 export type WorkbookAttachment = { name: string; workbookId: string };
 export type DashboardAttachment = { name: string; text: string; truncated?: boolean; unreadPages?: number[] } | WorkbookAttachment;
 export type PiAttachment = DashboardAttachment | { name: string; data: string; mimeType: string };
-export type PiStatus = { models: SavedModel[]; skills: SkillInfo[] };
-export type UpdatePi = (action: 'save-model' | 'delete-model' | 'skill' | 'delete-skill', body: object) => Promise<PiStatus>;
+export type PiStatus = { models: SavedModel[]; skills: SkillInfo[]; webSearch: WebSearchStatus };
+export type UpdatePi = (action: 'save-model' | 'delete-model' | 'skill' | 'delete-skill' | 'save-web-search' | 'test-web-search', body: object) => Promise<PiStatus>;
 export type PiEvent = { type: 'text'; delta: string } | { type: 'call'; call: Call } | { type: 'call-start'; call: TraceCall }
   | { type: 'call-skipped'; id: string } | { type: 'skill'; skill: SkillTrace }
   | { type: 'done'; report?: Report; clarification?: PiClarification; partial?: boolean; memories?: MemoryReference[]; memoryContextId?: string } | { type: 'notice' | 'error'; message: string };
 export type DashboardRequest = {
-  id: string; modelId: string; thinkingLevel?: ThinkingLevel; history: PiHistory; prompt: string;
+  id: string; storeId?: string; modelId: string; thinkingLevel?: ThinkingLevel; history: PiHistory; prompt: string;
   catalog: DashboardCatalog; context: Pick<Context, 'storeName' | 'current' | 'filters'>;
   preset: DashboardPlan; draft?: DashboardPlan; attachments?: DashboardAttachment[];
 };
@@ -133,11 +134,11 @@ const imageTypes = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
 export const attachmentAccept = ['.txt,.md,.csv,.tsv,.json,.png,.jpg,.jpeg,.webp,.gif', ...documentFormats.map((format) => `.${format}`)].join(',');
 export const dashboardAttachmentAccept = dashboardAttachmentFormats.map((format) => `.${format}`).join(',');
 
-export async function readDashboardAttachment(file: File): Promise<DashboardAttachment> {
+export async function readDashboardAttachment(file: File, storeId?: string): Promise<DashboardAttachment> {
   const format = file.name.split('.').at(-1)?.toLowerCase();
   if (!dashboardAttachmentFormats.some((item) => item === format)) throw new Error(`${file.name} 的格式不支持。请选择 CSV、XLSX、DOCX、MD 或 PDF。`);
   if (!file.size) throw new Error(`${file.name} 是空文件。`);
-  const attachment = await readPiAttachment(file);
+  const attachment = await readPiAttachment(file, storeId);
   if ('data' in attachment) throw new Error(`${file.name} 内容与文件格式不符。`);
   if ('text' in attachment && !attachment.text.trim()) throw new Error(`${file.name} 没有可读取的文字。`);
   return attachment;

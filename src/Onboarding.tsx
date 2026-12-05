@@ -106,8 +106,8 @@ export function Onboarding({ onEnter }: { onEnter: (store?: SemanticStore) => vo
           </section>
         ) : (
           <section className="onboarding-intro">
-            <h1 id="onboarding-title" ref={heading} tabIndex={-1}><span>小店参谋</span><span>看懂生意变化</span></h1>
-            <p className="onboarding-lede">你的 AI 经营助手，用订单数据查找变化原因，给出下一步建议。</p>
+            <h1 id="onboarding-title" ref={heading} tabIndex={-1}>小店参谋</h1>
+            <p className="onboarding-tagline">懂你懂生意的经营助手</p>
             <a className="onboarding-button onboarding-button-primary" href={storeSetupHash}>下一步 <ArrowRight size={16} strokeWidth={1.75} aria-hidden="true" /></a>
           </section>
         )}

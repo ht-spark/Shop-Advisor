@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import { isConversationPreference, memoryMatches, normalizeTerm, type EntryInput, type EntrySource, type MemoryReference, type SemanticEntry, type SemanticStore } from './src/semantics';
@@ -57,7 +57,12 @@ export function createMemoryFiles(db: DatabaseSync, root?: string) {
     if (!/^[a-zA-Z0-9_-]{1,200}$/.test(value)) throw new Error('记忆文件标识无效。');
     return value;
   };
-  const storePath = (store: SemanticStore) => `${store.scope}/${segment(store.id)}`;
+  const storePath = (store: Pick<SemanticStore, 'scope' | 'id'>) => `${store.scope}/${segment(store.id)}`;
+  function removeStore(store: Pick<SemanticStore, 'scope' | 'id'>) {
+    const path = storePath(store);
+    if (root) rmSync(join(root, path), { recursive: true, force: true });
+    else for (const key of ephemeral.keys()) if (key.startsWith(path + '/')) ephemeral.delete(key);
+  }
   const entryPath = (store: SemanticStore, entry: SemanticEntry) => {
     if (!isStoreMemory(entry.kind) || !Number.isSafeInteger(entry.version) || entry.version < 1) throw new Error('记忆版本无效。');
     return `${storePath(store)}/${memoryFolders[entry.kind]}/${segment(entry.id)}/v${entry.version}.md`;
@@ -175,5 +180,5 @@ export function createMemoryFiles(db: DatabaseSync, root?: string) {
   const finish = (id: string) => db.prepare('UPDATE memory_inbox SET processed = 1 WHERE id = ?').run(id);
   const queueStores = () => db.prepare('SELECT DISTINCT store_id FROM memory_inbox WHERE processed = 0').all().map((row) => String(row.store_id));
   const pendingCount = (storeId: string) => Number(db.prepare('SELECT COUNT(*) AS count FROM memory_inbox WHERE store_id = ? AND processed = 0').get(storeId)?.count);
-  return { write, hydrate, summary, recall, cleanOrphans, enqueue, pending, processed, finish, queueStores, pendingCount };
+  return { write, hydrate, summary, recall, cleanOrphans, removeStore, enqueue, pending, processed, finish, queueStores, pendingCount };
 }

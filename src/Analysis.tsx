@@ -11,7 +11,7 @@ import { taskTitle } from './analysisTasks';
 import { ExperienceUses, FeedbackEditor, evolutionActionUses, useRoundEvolution } from './AnalysisEvolution';
 import type { ActionRecord, RoundEvolution } from './evolution';
 import { chooseAction } from './semanticsApi';
-import { latestMatching } from './analysisTrace';
+import { intentTool, latestMatching, type TraceCall } from './analysisTrace';
 import { AnalysisProcess, showTrace, ToolTrace } from './AnalysisProcess';
 import { ComposerSkills } from './ComposerSkills';
 import { ComposerModels } from './ComposerModels';
@@ -19,7 +19,7 @@ import { OptionPicker } from './OptionPicker';
 import { ComposerAttachments, ComposerUpload, submitComposerOnEnter } from './ComposerAttachments';
 import { ClarificationDialog } from './ClarificationDialog';
 import type { ThinkingLevel } from './modelOptions';
-import { actionFor, actionStatuses, type ActionStatus } from './demo';
+import { actionFor, actionStatuses, type ActionStatus, type Call } from './demo';
 import { formatMetric, formatMinuteRange, formatRange, incompleteNotice, isComparable, metricKeys, metrics, percentChange, slotLabel, type Context, type Dataset } from './orders';
 import type { SemanticStore } from './semantics';
 import type { AnalysisState } from './useAnalysis';
@@ -39,7 +39,7 @@ function ActionView({ flow, evolution, reload, openSemantics, openProgress }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [selection, setSelection] = useState('');
-  if (!active || active.report.detailStatus === 'error') return null;
+  if (!active || active.report.detailStatus === 'error' || active.report.diagnosisOnly) return null;
   const { report, status, confirmation, review } = active;
   const record = evolution?.actions.find(({ id }) => id === selection) ?? evolution?.actions.at(-1);
   const action = record?.plan ?? actionFor(report, confirmation);
@@ -71,9 +71,12 @@ function ActionView({ flow, evolution, reload, openSemantics, openProgress }: {
       </label>}
       <div className="action-title"><h4>{action.title}</h4><span>{action.type}</span></div>
       <p>{action.detail}</p>
+      {action.reason && <p><strong>行动依据</strong> {action.reason}</p>}
       <dl className="review-metadata">
+        {action.scope && <div><dt>执行范围</dt><dd>{action.scope}</dd></div>}
         <div><dt>何时回看</dt><dd>{action.when}</dd></div>
         <div><dt>观察指标</dt><dd>{action.watch}</dd></div>
+        {action.stopCondition && <div><dt>停止或调整条件</dt><dd>{action.stopCondition}</dd></div>}
       </dl>
       {showConfirmation && (
         <div className="action-controls">
@@ -127,8 +130,10 @@ function Evidence({ flow, context, liveCalls, evidence, openSemantics, openProgr
   const sourceChanged = report && (context.datasetId !== report.context.datasetId
     || context.current.start !== report.context.current.start || context.current.end !== report.context.current.end
     || JSON.stringify(context.filters) !== JSON.stringify(report.context.filters));
-  const evidenceCall = round && (latestMatching(round.calls, (call) => call.tool === 'query_breakdown')
-    ?? latestMatching(round.calls, (call) => call.tool === 'query_metrics'));
+  const inReportScope = (call: Call | TraceCall) => !report?.context.semanticContextId || call.input.semanticContextId === report.context.semanticContextId;
+  const evidenceCall = round && (round.calls.find(({ id }) => id && id === report?.diagnosisEvidenceId)
+    ?? latestMatching(round.calls, (call) => call.tool === 'query_breakdown' && inReportScope(call))
+    ?? latestMatching(round.calls, (call) => call.tool === 'query_metrics' && inReportScope(call)));
   const savedCall = evidenceCall ? undefined : latestMatching(report?.calls, (call) => call.tool === 'query_breakdown' || call.tool === 'query_metrics');
   const evidenceRound = evidenceCall ? round : savedCall?.id ? flow.task?.rounds?.find((item) => item.calls.some(({ id }) => id === savedCall.id)) : undefined;
 
@@ -200,12 +205,13 @@ function Evidence({ flow, context, liveCalls, evidence, openSemantics, openProgr
 }
 
 export default function Analysis({ flow, dataset, context, stores, storeId, selectStore, storeLoading, storeError, skills, models, selectModel, thinkingLevel, selectThinkingLevel, updatePi, openSettings, headingRef, refreshSemantics, importOrders,
-  semantics, onSemantics, onSemanticsReturn, progress, onProgress, returnLabel, semanticsRevision }: {
+  semantics, onSemantics, onSemanticsReturn, progress, onProgress, returnLabel, semanticsRevision, openStoreManager }: {
   flow: AnalysisState; dataset: Dataset; context: Context; skills: SkillInfo[];
   stores: SemanticStore[]; storeId?: string; selectStore: (id: string) => void; storeLoading: boolean; storeError: boolean;
   models: SavedModel[]; selectModel: (id: string) => void; updatePi: UpdatePi; openSettings: (trigger?: HTMLElement) => void;
   thinkingLevel?: ThinkingLevel; selectThinkingLevel: (level?: ThinkingLevel) => void;
   refreshSemantics: () => void;
+  openStoreManager: (trigger?: HTMLElement) => void;
   importOrders?: (trigger: HTMLElement) => void;
   headingRef: (heading: HTMLHeadingElement | null) => void;
   semantics?: SemanticSelection; onSemantics: (selection?: SemanticSelection) => void; onSemanticsReturn: () => void;
@@ -252,7 +258,9 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
   const hasDiagnosis = Boolean(task && !workbookNames && (report || diagnosisCalls.length));
   const diagnosisOpen = hasDiagnosis && diagnosisTaskId === task?.id;
   const diagnosisLabel = report ? '诊断结果' : '查数过程';
+  const latestIntent = latestMatching(rounds?.at(-1)?.calls, ({ tool, status }) => tool === intentTool && status === 'ok')?.output as { recommendAction?: boolean } | undefined;
   const nextAction = !pending && !question && hasDiagnosis && active && report && report.detailStatus !== 'error'
+    && !report.diagnosisOnly && latestIntent?.recommendAction !== false
     ? evidence.evolution?.actions.at(-1)?.plan ?? (active.confirmation ? actionFor(report, active.confirmation) : activeRound?.action ?? actionFor(report))
     : undefined;
   const waitingRound = question && latestMatching(rounds, (round) => round.clarification?.question === question.question && !round.clarification?.answer);
@@ -461,7 +469,7 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
             <OptionPicker variant="store" label="分析门店" icon={<Store size={15} aria-hidden="true" />} value={storeId ?? ''}
               options={storeOptions} summary={storeName ?? (storeLoading ? '读取门店…' : '选择门店')} disabled={reading || storeLoading}
               onChange={switchStore} footer={{ label: storeError ? '重新读取门店' : '管理门店', icon: <Store size={15} aria-hidden="true" />,
-                onClick: () => storeError ? refreshSemantics() : openSemantics() }} />
+                onClick: (anchor) => storeError ? refreshSemantics() : openStoreManager(anchor) }} />
           </div>
           <div className="composer-submit">
             <ComposerModels models={models} model={flow.model} onSelect={(id) => { selectModel(id); setAttachmentError(''); }}
@@ -492,7 +500,7 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
           sidebar={!sidebarVisible && <button type="button" className="text-button task-sidebar-icon task-sidebar-open" aria-label="展开任务侧栏"
             aria-controls="analysis-tasks" aria-expanded={sidebarVisible} ref={sidebarToggle} onClick={openSidebar}><PanelLeft size={18} aria-hidden="true" /></button>} />
           : semantics ? <SemanticsWorkspace key={JSON.stringify(semantics)} dataset={dataset} selection={semantics} modelId={flow.model?.id}
-          activeStore={stores.find(({ id }) => id === storeId)} storeOptions={storeOptions} selectStore={selectStore}
+          activeStore={stores.find(({ id }) => id === storeId)} storeOptions={storeOptions} selectStore={selectStore} openStoreManager={openStoreManager}
           close={closeSemantics} returnLabel={returnLabel} revision={semanticsRevision} changed={refreshSemantics} openExperience={openSemantics} showTask={(id, roundId, relatedId) => {
             if (!flow.tasks.some((item) => item.id === id)) return false;
             switchTask(id);

@@ -15,19 +15,19 @@
 
 .global-assistant-launcher.button {
   height: var(--assistant-button-height);
-  gap: var(--space-xs);
-  padding-inline: var(--space-sm);
-  border-color: var(--color-clear);
-  border-radius: var(--radius-pill);
-  background: var(--color-ink);
-  color: var(--color-paper-raised);
-  box-shadow: var(--shadow-menu);
+  gap: var(--space-6);
+  padding-inline: var(--space-xs);
+  border-color: color-mix(in srgb, var(--color-selected-rule) 55%, var(--color-rule));
+  border-radius: var(--radius-control);
+  background: color-mix(in srgb, var(--color-paper-selected) 65%, var(--color-paper-raised));
+  color: var(--color-accent-ink);
 }
-.global-assistant-launcher.button > svg { color: var(--color-accent); }
-.global-assistant-launcher.button[aria-expanded='true'] { background: var(--color-paper-selected); color: var(--color-accent-ink); border-color: var(--color-selected-rule); }
-.global-assistant-launcher.button[aria-expanded='true'] > svg { color: inherit; }
+.global-assistant-launcher.button:is([aria-expanded='true'], :active) {
+  background: var(--color-paper-selected);
+  border-color: var(--color-selected-rule);
+}
 @media (hover: hover) {
-  .global-assistant-launcher.button:not([aria-expanded='true']):hover { background: var(--color-ink-2); }
+  .global-assistant-launcher.button:hover { background: var(--color-paper-selected); }
 }
 
 .global-assistant-panel {
@@ -122,7 +122,7 @@
 .assistant-history-session span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .assistant-history-session time { flex: none; color: var(--color-muted); font-size: var(--text-xs); }
 .assistant-suggestions > p { margin: 0 0 var(--space-xs); }
-.assistant-suggestions details > div, .assistant-suggestions { display: grid; justify-items: start; }
+.assistant-suggestions > div, .assistant-suggestions { display: grid; justify-items: start; }
 .assistant-suggestions summary { cursor: pointer; font-size: var(--text-xs); color: var(--color-muted); padding-block: var(--space-xs); }
 .assistant-suggestions button { min-height: 36px; text-align: start; }
 .assistant-draft, .assistant-receipt, .assistant-question {
@@ -136,6 +136,8 @@
 .assistant-message small, .assistant-receipt small { color: var(--color-muted); }
 .assistant-message .assistant-muted { margin-block: var(--space-xs); }
 .assistant-help-entry { margin-block-start: var(--space-xs); }
+.assistant-help-entry h3 { margin: 0 0 var(--space-xs); font-size: var(--text-md); }
+.assistant-help-entry .message-markdown p + p { margin-block-start: var(--space-xs); }
 .assistant-help-entry ol { padding-inline-start: var(--space-lg); margin-block: var(--space-xs); }
 .assistant-help-entry li { margin-block: var(--space-2xs); }
 .assistant-link.text-button { color: var(--color-focus); text-decoration: underline; text-underline-offset: 3px; min-height: 32px; }
@@ -225,11 +227,15 @@
 
 @media (pointer: fine) {
   .global-assistant, .global-assistant[data-analysis='true'] { position: relative; inset: auto; width: auto; }
-  .global-assistant-launcher.button { height: 36px; min-height: 36px; box-shadow: none; }
+  .global-assistant-launcher.button { height: 32px; min-height: 32px; font-size: var(--text-xs); }
   .global-assistant-panel {
     inset-block: calc(100% + var(--space-sm)) auto;
     width: min(26rem, calc(100vi - 2 * var(--gutter)));
     height: min(38rem, calc(100dvh - var(--topbar-height) - var(--space-lg)));
     min-height: 0;
   }
+}
+
+@media (pointer: fine) and (min-width: 64rem) {
+  .global-assistant-launcher.button { height: 36px; font-size: var(--text-sm); }
 }

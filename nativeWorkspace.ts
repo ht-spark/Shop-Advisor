@@ -112,5 +112,5 @@ export function createNativeWorkspace(directory: string, modelExtension: string,
     return { path: `${folder.replaceAll('\\', '/')}/${filename}` };
   }
 
-  return { start, input, resize, upload };
+  return { start, input, resize, upload, active: () => sessions.size > 0 };
 }

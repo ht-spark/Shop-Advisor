@@ -3,7 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { actionDecision, demoDataset, demoReviewDataset, type Call, type Confirmation, type Report } from './src/demo';
 import { datasetOptions, dateCount, datesIn, dimensions, isComparable, isDate, metricKeys, metrics, percentChange, queryBreakdown, queryMetrics, slotBounds, sourceLabel, type Context, type Dataset, type DateRange } from './src/orders';
 import { dayApplies, experienceKinds, experienceStatus, minuteOf, normalizationVersion, normalizeTerm, profileRules, type DatasetBinding, type EntryInput, type SemanticEntry, type SemanticSnapshot, type SemanticStore } from './src/semantics';
-import type { ActionRecord, ActionReview, DraftSave, ExperienceChange, ExperienceDraft, ExperienceUse, Feedback, FeedbackContent, FeedbackRequest, RecallCandidate, ReviewInput, ReviewPlan, RoundEvolution, RoundRecord } from './src/evolution';
+import type { ActionRecord, ActionReview, DraftSave, ExperienceChange, ExperienceDraft, ExperienceUse, Feedback, FeedbackContent, FeedbackRequest, RecallCandidate, ReviewInput, ReviewMeasurement, ReviewPlan, RoundEvolution, RoundRecord } from './src/evolution';
 import { createProgress, progressSchema } from './businessProgress';
 import { SemanticError } from './businessSemantics';
 
@@ -37,7 +37,7 @@ type Dependencies = {
   writeEntry: (entry: SemanticEntry) => SemanticEntry;
   actionCandidates: (snapshot: SemanticSnapshot, reason?: Confirmation, proposalTitle?: string) => RecallCandidate[];
 };
-type StoredRound = RoundRecord & { title: string };
+type StoredRound = RoundRecord & { title: string; modelId?: string };
 type Support = { feedback_id: string; feedback_version: number };
 const exact = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const now = () => new Date().toISOString();
@@ -114,6 +114,10 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
     });
     return { ...call, uses: recordUses(taskId, roundId, snapshot.id, 'diagnosis', call.id, recalls) };
   }
+  function trackAttachmentExperience(taskId: string, roundId: string, contextId: string, callId: string, candidates: RecallCandidate[]) {
+    return (['diagnosis', 'action'] as const).flatMap((stage) =>
+      recordUses(taskId, roundId, contextId, stage, callId, candidates.filter(({ entry }) => entry.kind === stage)));
+  }
   function updateAction(action: ActionRecord) {
     const value = JSON.stringify(action);
     db.prepare('UPDATE evolution_actions SET value = ? WHERE id = ?').run(value, action.id);
@@ -153,7 +157,7 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
     recordUses(round.taskId, round.roundId, round.context.semanticContextId!, 'action', id, decision.candidates);
     return action;
   }
-  function registerRound(taskId: string, roundId: string, title: string, report: Report, reason?: Confirmation) {
+  function registerRound(taskId: string, roundId: string, title: string, report: Report, reason?: Confirmation, modelId?: string) {
     if (!roundId || !report.semantics?.id || !report.context.semanticContextId) return;
     return deps.transaction(() => {
       const existing = lookupRound(roundId);
@@ -168,9 +172,9 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
         });
       const { daily, ...summary } = report.summary;
       const round: StoredRound = { taskId, roundId, title: note(title, 150) || '分析任务', context: report.context, finding: report.insight,
-        report: { ...report, summary: { ...summary, daily: report.detailStatus === 'error' ? daily : { current: [], previous: [] } }, calls } };
+        modelId, report: { ...report, summary: { ...summary, daily: report.detailStatus === 'error' ? daily : { current: [], previous: [] } }, calls } };
       db.prepare('INSERT INTO evolution_rounds VALUES (?, ?, ?)').run(roundId, taskId, JSON.stringify(round));
-      if (report.detailStatus !== 'error') createAction(round, reason);
+      if (report.detailStatus !== 'error' && !report.diagnosisOnly) createAction(round, reason);
     });
   }
   function retryReport(taskId: string, roundId: string, datasetId: string) {
@@ -201,23 +205,32 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
   function actionTarget(roundId: string, id: string): ActionRecord {
     return actionsFor(roundId).find((item) => item.id === id) ?? fail('找不到本轮对应的行动版本。', 404);
   }
-  function cleanFeedback(round: StoredRound, targetId: string, content: FeedbackContent): { content: FeedbackContent; evidence: string[] } {
+  function cleanFeedback(round: StoredRound, targetId: string, content: FeedbackContent, fromProgress: boolean): { content: FeedbackContent; evidence: string[] } {
     if (!content || !['diagnosis', 'action'].includes(content.kind)) fail('反馈类型无效。');
     if (content.kind === 'diagnosis' && targetId !== round.roundId) fail('诊断反馈需对应本轮结论。');
     if (content.kind === 'action') actionTarget(round.roundId, targetId);
     if (content.verdict === 'withdrawn') return { content: { kind: content.kind, verdict: 'withdrawn' }, evidence: [] };
     if (content.kind === 'action') {
-      if (!['met', 'unmet', 'insufficient'].includes(content.verdict)) fail('请选择行动效果。');
       const action = actionTarget(round.roundId, targetId);
       const review = action.review;
-      if (!review || action.status !== 'done' || review.version !== content.reviewVersion) return fail('请使用该行动当前的回看结果。', 409);
-      if (content.verdict !== 'insufficient' && content.verdict !== review.evaluation) fail('反馈判定与回看目标不一致，请核对数据或选择数据不足。');
-      return { content: { ...content, note: note(content.note) }, evidence: [
+      const ownerConfirmed = content.verdict === 'owner-confirmed';
+      if (ownerConfirmed) {
+        if (!fromProgress || !action.progressId || action.progressDeletedAt || action.status !== 'done' || !action.executedOn) {
+          return fail('请在进度监控确认已执行方案的效果。', 409);
+        }
+      } else {
+        if (!['met', 'unmet', 'insufficient'].includes(content.verdict)) fail('请选择行动效果。');
+        if (!review || action.status !== 'done' || review.version !== content.reviewVersion) return fail('请使用该行动当前的回看结果。', 409);
+        if (content.verdict !== 'insufficient' && content.verdict !== review.evaluation) fail('反馈判定与回看目标不一致，请核对数据或选择数据不足。');
+      }
+      const ownerNote = note(content.note);
+      return { content: { ...content, note: ownerNote }, evidence: [
+        ...(ownerConfirmed ? ['效果来源 · 店主确认有效' + (review ? '' : ' · 暂无指标回看')] : []),
         ...(action.progressId ? ['原分析 · ' + round.title + ' · ' + round.finding.title + '。' + round.finding.body,
           ...round.report.calls.filter(isEvidence).slice(-3).map(toolSummary)] : []),
         `执行 ${action.executedOn} · ${action.plan.title}`,
-        `回看 ${review.metricVersion} · ${JSON.stringify({ baseline: review.baseline, observation: review.observation, target: review.target, side: review.side }).slice(0, 1700)}`,
-        ...(note(content.note) ? [`店主反馈 · ${note(content.note)}`] : []),
+        ...(review ? [`回看 ${review.metricVersion} · ${JSON.stringify({ metric: review.metric, baseline: review.baseline, observation: review.observation, target: review.target, direction: review.direction, side: review.side, evaluation: review.evaluation }).slice(0, 1700)}`] : []),
+        ...(ownerNote ? [`店主反馈 · ${ownerNote}`] : []),
       ] };
     }
     if (!['accurate', 'corrected', 'unverified'].includes(content.verdict) || !content.owner) fail('请选择诊断判定。');
@@ -256,11 +269,11 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
       linkSupport(next, valid.length ? valid : support);
     }
   }
-  function saveFeedback(body: FeedbackRequest) {
+  function saveFeedback(body: FeedbackRequest, fromProgress = false) {
     return request(body.requestId, body, () => {
       const round = requireRound(body.taskId, body.roundId);
       const store = deps.getStore(round.context.storeId) ?? fail('找不到本轮门店。');
-      const data = cleanFeedback(round, body.targetId, body.content);
+      const data = cleanFeedback(round, body.targetId, body.content, fromProgress);
       const current = one<Feedback>('SELECT value FROM evolution_feedback WHERE round_id = ? AND target_id = ? AND kind = ?', body.roundId, body.targetId, data.content.kind);
       if (current && exact(current.content, data.content)) return current;
       if ((current?.version ?? 0) !== body.expectedVersion) {
@@ -303,19 +316,24 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
       seed = { ...common, kind: 'diagnosis', direction: value < 0 ? 'down' : 'up', dimension: content.dimension,
         positive: content.verdict === 'accurate', title: `先核对${dimensions[content.dimension]}明细`,
         description: `遇到相似的${metrics[context.metric]}${value < 0 ? '下滑' : '上升'}，先比较各${dimensions[content.dimension]}两期数据，再核实变化集中的分项。` };
-    } else if (content.kind === 'action' && (content.verdict === 'met' || content.verdict === 'unmet')) {
+    } else if (content.kind === 'action' && (content.verdict === 'met' || content.verdict === 'unmet' || content.verdict === 'owner-confirmed')) {
       const action = actionTarget(round.roundId, feedback.targetId);
       const review = action.review;
-      if ((!action.decision.reason && !action.progressId) || action.status !== 'done' || !review || review.version !== content.reviewVersion || review.evaluation !== content.verdict) return fail('行动经验需要确认执行和当前可比回看证据。');
-      const { baseline, observation, target, side } = review;
+      if ((!action.decision.reason && !action.progressId) || action.status !== 'done') return fail('行动经验需要确认执行。');
+      let effects = '';
+      if (content.verdict !== 'owner-confirmed') {
+        if (!review || review.version !== content.reviewVersion || review.evaluation !== content.verdict) return fail('行动经验需要当前可比回看证据。');
+        const { baseline, observation, target, side } = review;
+        effects = ` 回看从 ${baseline.value} 变为 ${observation.value}（目标 ${target}）${side.map((item) => `，${item.name} ${item.actual}`).join('')}。`;
+      }
       // A timed action only applies to the window in which it was actually tried.
       const actionSlot = action.context.filters.timeSlot;
       const actionTime = action.context.filters.timeRange ?? (actionSlot && actionSlot !== 'other' ? action.context.rules?.slots[actionSlot] ?? slotBounds[actionSlot] : undefined);
       seed = { ...common, channel: action.context.filters.channel || undefined, ...(actionTime ? { startTime: clock(actionTime.start), endTime: clock(actionTime.end) } : {}), kind: 'action', target: action.decision.reason === 'stockout' ? '提前售罄' : action.decision.reason === 'stock-ok' ? '库存正常' : '同类方案已确认有效',
-        positive: content.verdict === 'met', alias: action.plan.title, actionKey: action.plan.title,
+        positive: content.verdict !== 'unmet', alias: action.plan.title, actionKey: action.plan.title,
         constraints: snapshot?.entries.filter(({ entry }) => entry.kind === 'constraint').map(({ entry }) => entry.title),
-        title: `${action.plan.title} · ${content.verdict === 'met' ? '达预期' : '未达预期'}`,
-        description: `${action.plan.detail} 回看从 ${baseline.value} 变为 ${observation.value}（目标 ${target}）${side.map((item) => `，${item.name} ${item.actual}`).join('')}。` };
+        title: `${action.plan.title} · ${content.verdict === 'owner-confirmed' ? '店主确认有效' : content.verdict === 'met' ? '达预期' : '未达预期'}`,
+        description: action.plan.detail + effects };
     } else return fail('反馈仍待核实或数据不足，暂不能生成经验。');
     return { seed, feedback, existing };
   }
@@ -441,7 +459,7 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
     return deps.transaction(() => {
       if (!['stockout', 'stock-ok'].includes(reason)) fail('核实原因无效。');
       const round = requireRound(taskId, roundId);
-      if (!actionContext(round.report)) return fail('该结论缺少可核实的下滑分项。');
+      if (round.report.diagnosisOnly || !actionContext(round.report)) return fail('该轮诊断没有可更新的行动建议。');
       return createAction(round, reason);
     });
   }
@@ -458,13 +476,14 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
     if (!input || !dateRange(input.baseline) || !dateRange(input.observation) || ![...metricKeys, 'bundle_share'].includes(input.metric)) fail('请选择有效的回看日期和指标。');
     const target = input.target;
     if (target !== undefined && (!Number.isFinite(target) || target < 0 || (input.metric === 'bundle_share' && target > 100))) fail('目标值超出可用范围。');
+    if (input.direction !== undefined && input.direction !== 'min' && input.direction !== 'max') fail('请选择有效的目标方向。');
     if (!Array.isArray(input.side ?? []) || (input.side?.length ?? 0) > 5) fail('最多可记录五个副指标。');
     const side = (input.side ?? []).map((item) => {
       if (!note(item?.name, 80) || !['min', 'max'].includes(item.operator) || (item.target !== undefined && !Number.isFinite(item.target))) fail('请核对副指标的名称和目标。');
       return { name: note(item.name, 80), target: item.target, operator: item.operator };
     });
     if (new Set(side.map(({ name }) => normalizeTerm(name))).size !== side.length) fail('每个副指标需要不同的名称。');
-    return { baseline: input.baseline, observation: input.observation, metric: input.metric, target, side };
+    return { baseline: input.baseline, observation: input.observation, metric: input.metric, target, direction: input.direction, side };
   }
   function setReviewPlan(body: { taskId: string; roundId: string; id: string; version: number; input: ReviewPlan }) {
     return deps.transaction(() => {
@@ -480,77 +499,86 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
     });
   }
 
-  function reviewActionRecord(body: { taskId: string; roundId: string; id: string; version: number; input: ReviewInput }, tracking?: { missingSide?: boolean }) {
+  function measureReview(round: RoundRecord, action: ActionRecord, input: ReviewInput, tracking = false): ReviewMeasurement {
+    if (action.status !== 'done' || !action.executedOn) fail('请先记录实际执行日期。');
+    const executedOn = action.executedOn!;
+    const plan = reviewPlan(input);
+    if (!tracking && action.reviewPlan && !exact(plan, action.reviewPlan)) fail('本行动已有约定的回看计划。修改后请先保存计划，再进行回看。');
+    const side = (input.side ?? []).map((item) => {
+      if (!Number.isFinite(item.actual) || (item.baseline !== undefined && !Number.isFinite(item.baseline))) fail('请核对副指标实测值和基线。');
+      return { name: note(item.name, 80), baseline: item.baseline, target: item.target, actual: item.actual, operator: item.operator, source: 'owner' as const };
+    });
+    const context = action.context;
+    const store = deps.getStore(context.storeId) ?? fail('找不到该行动对应的门店。');
+    const gaps: string[] = [];
+    function source(dataset: Dataset | undefined, isBaseline: boolean) {
+      if (store.scope === 'demo') {
+        if (dataset) fail('演示回看仅使用模拟订单。');
+        return isBaseline ? demoDataset(context.datasetId.slice(5) as Parameters<typeof demoDataset>[0]) : demoReviewDataset(context);
+      }
+      if (!dataset || dataset.source?.kind !== 'import' || !Array.isArray(dataset.completeDates) || !Array.isArray(dataset.orders)) return fail('请选择已绑定门店的订单版本。');
+      const binding = deps.getBinding(dataset.id);
+      if (!binding || binding.storeId !== store.id || dataset.store?.id !== store.id) fail('回看订单必须属于同一经营门店。');
+      if (dataset.source.timeZone && dataset.source.timeZone !== store.timeZone) fail('订单版本的本地时区与门店档案不一致。');
+      if ((dataset.source.normalizationVersion ?? binding?.normalizationVersion) !== binding?.normalizationVersion) fail('订单版本的统计口径与本机登记不一致。');
+      return dataset;
+    }
+    const datasets = [source(input.baselineDataset, true), source(input.observationDataset, false)] as const;
+    if (datasets.every((dataset) => dataset.source.kind === 'import')
+      && deps.getBinding(datasets[0].id)?.normalizationVersion !== deps.getBinding(datasets[1].id)?.normalizationVersion) gaps.push('两份订单的标准化口径不一致。');
+    const originalBinding = deps.getBinding(context.datasetId);
+    if (store.scope === 'business' && datasets.some((dataset) => deps.getBinding(dataset.id)?.normalizationVersion !== originalBinding?.normalizationVersion)) gaps.push('回看订单与行动当时的数据口径不同。');
+    if (context.metricVersion !== round.report.semantics?.metricVersion) gaps.push('行动的指标口径无法核验。');
+    if (dateCount(input.baseline) !== dateCount(input.observation)) gaps.push('基线和观察期的长度不同。');
+    if (input.baseline.end >= executedOn || input.observation.start < executedOn) gaps.push('基线须在执行日前结束，观察期从执行日或之后开始。');
+    const weekdays = (date: string) => new Date(date + 'T00:00:00Z').getUTCDay();
+    if (weekdays(input.baseline.start) !== weekdays(input.observation.start) && dateCount(input.baseline) % 7 !== 0) gaps.push('两期包含的星期不同，营业日可比性不足。');
+    const profiles = deps.entries(store.id).filter((item) => item.status === 'enabled' && !item.deletedAt);
+    const schedule = (day: string) => profiles.filter((item) => item.kind === 'schedule' && dayApplies(item, day)).map((item) => [item.startTime, item.endTime, item.description]);
+    const rules = (day: string) => profileRules(profiles, { start: day, end: day });
+    const days = [...datesIn(input.baseline), ...datesIn(input.observation)];
+    if (days.some((day) => !exact(schedule(day), schedule(days[0])) || !exact(rules(day), rules(days[0])))) gaps.push('回看期间的营业安排或渠道时段口径存在变化。');
+    const measure = (dataset: Dataset, period: DateRange, label: string) => {
+      const query: Context = { ...context, datasetId: dataset.id, current: period, previous: period };
+      const summary = queryMetrics(dataset, query);
+      let value: number | null;
+      if (input.metric === 'bundle_share') {
+        value = datasetOptions(dataset, query).dimensions.includes('product_mix') ? queryBreakdown(dataset, query, summary, 'product_mix')[0]?.currentShare ?? null : null;
+      } else value = summary.current[input.metric];
+      const missingDates = summary.daily.current.filter((day) => !day.complete).map((day) => day.date);
+      if (missingDates.length) gaps.push(`${label}缺少 ${missingDates.join('、')} 的完整订单或筛选字段。`);
+      if (value === null && !missingDates.length) gaps.push(`${label}缺少可计算的指标值。`);
+      return { datasetId: dataset.id, label: store.scope === 'demo' ? '模拟订单' : sourceLabel(dataset), period, value, coverage: summary.coverage.current, missingDates };
+    };
+    const baseline = measure(datasets[0], input.baseline, '基线');
+    const observation = measure(datasets[1], input.observation, '观察期');
+    const target = plan.target ?? (tracking ? baseline.value ?? undefined : undefined);
+    if (target === undefined) gaps.push('观察指标还没有目标值。');
+    const direction = plan.direction === 'max' ? 'max' : undefined;
+    const met = target !== undefined && observation.value !== null && (direction ? observation.value <= target : observation.value >= target)
+      && side.every((item) => item.target === undefined || (item.operator === 'max' ? item.actual <= item.target : item.actual >= item.target));
+    return { scope: store.scope, metricVersion: context.metricVersion ?? normalizationVersion, metric: input.metric, target, direction, side, filters: context.filters,
+      baseline, observation, gaps, evaluation: gaps.length ? 'insufficient' : met ? 'met' : 'unmet' };
+  }
+  function sameActionReview(review: ActionReview, measurement: ReviewMeasurement) {
+    return exact(review, { id: review.id, version: review.version, ...measurement });
+  }
+  function saveActionReview(action: ActionRecord, measurement: ReviewMeasurement) {
+    if (action.review && sameActionReview(action.review, measurement)) return action;
+    const version = action.version + 1;
+    const review: ActionReview = { id: `${action.id}-review-${version}`, version, ...measurement };
+    return updateAction({ ...action, version, review });
+  }
+  function reviewActionRecord(body: { taskId: string; roundId: string; id: string; version: number; input: ReviewInput }) {
     return deps.transaction(() => {
       const round = requireRound(body.taskId, body.roundId);
       const action = actionTarget(body.roundId, body.id);
-      if (action.progressId && !tracking) fail('请在进度监控查看该行动。', 409);
-      if (action.status !== 'done' || !action.executedOn) fail('请先记录实际执行日期。');
-      const executedOn = action.executedOn!;
-      const input = body.input;
-      const plan = reviewPlan(input);
-      if (!tracking && action.reviewPlan && !exact(plan, action.reviewPlan)) fail('本行动已有约定的回看计划。修改后请先保存计划，再进行回看。');
-      const side = (input.side ?? []).map((item) => {
-        if (!Number.isFinite(item.actual) || (item.baseline !== undefined && !Number.isFinite(item.baseline))) fail('请核对副指标实测值和基线。');
-        return { name: note(item.name, 80), baseline: item.baseline, target: item.target, actual: item.actual, operator: item.operator, source: 'owner' as const };
-      });
-      const context = action.context;
-      const store = deps.getStore(context.storeId) ?? fail('找不到该行动对应的门店。');
-      const gaps: string[] = [];
-      function source(dataset: Dataset | undefined, isBaseline: boolean) {
-        if (store.scope === 'demo') {
-          if (dataset) fail('演示回看仅使用模拟订单。');
-          return isBaseline ? demoDataset(context.datasetId.slice(5) as Parameters<typeof demoDataset>[0]) : demoReviewDataset(context);
-        }
-        if (!dataset || dataset.source?.kind !== 'import' || !Array.isArray(dataset.completeDates) || !Array.isArray(dataset.orders)) return fail('请选择已绑定门店的订单版本。');
-        const binding = deps.getBinding(dataset.id);
-        if (!binding || binding.storeId !== store.id || dataset.store?.id !== store.id) fail('回看订单必须属于同一经营门店。');
-        if (dataset.source.timeZone && dataset.source.timeZone !== store.timeZone) fail('订单版本的本地时区与门店档案不一致。');
-        if ((dataset.source.normalizationVersion ?? binding?.normalizationVersion) !== binding?.normalizationVersion) fail('订单版本的统计口径与本机登记不一致。');
-        return dataset;
-      }
-      const datasets = [source(input.baselineDataset, true), source(input.observationDataset, false)] as const;
-      if (datasets.every((dataset) => dataset.source.kind === 'import')
-        && deps.getBinding(datasets[0].id)?.normalizationVersion !== deps.getBinding(datasets[1].id)?.normalizationVersion) gaps.push('两份订单的标准化口径不一致。');
-      const originalBinding = deps.getBinding(context.datasetId);
-      if (store.scope === 'business' && datasets.some((dataset) => deps.getBinding(dataset.id)?.normalizationVersion !== originalBinding?.normalizationVersion)) gaps.push('回看订单与行动当时的数据口径不同。');
-      if (context.metricVersion !== round.report.semantics?.metricVersion) gaps.push('行动的指标口径无法核验。');
-      if (dateCount(input.baseline) !== dateCount(input.observation)) gaps.push('基线和观察期的长度不同。');
-      if (input.baseline.end >= executedOn || input.observation.start < executedOn) gaps.push('基线须在执行日前结束，观察期从执行日或之后开始。');
-      const weekdays = (date: string) => new Date(date + 'T00:00:00Z').getUTCDay();
-      if (weekdays(input.baseline.start) !== weekdays(input.observation.start) && dateCount(input.baseline) % 7 !== 0) gaps.push('两期包含的星期不同，营业日可比性不足。');
-      const profiles = deps.entries(store.id).filter((item) => item.status === 'enabled' && !item.deletedAt);
-      const schedule = (day: string) => profiles.filter((item) => item.kind === 'schedule' && dayApplies(item, day)).map((item) => [item.startTime, item.endTime, item.description]);
-      const rules = (day: string) => profileRules(profiles, { start: day, end: day });
-      const days = [...datesIn(input.baseline), ...datesIn(input.observation)];
-      if (days.some((day) => !exact(schedule(day), schedule(days[0])) || !exact(rules(day), rules(days[0])))) gaps.push('回看期间的营业安排或渠道时段口径存在变化。');
-      const measure = (dataset: Dataset, period: DateRange, label: string) => {
-        const query: Context = { ...context, datasetId: dataset.id, current: period, previous: period };
-        const summary = queryMetrics(dataset, query);
-        let value: number | null;
-        if (input.metric === 'bundle_share') {
-          value = datasetOptions(dataset, query).dimensions.includes('product_mix') ? queryBreakdown(dataset, query, summary, 'product_mix')[0]?.currentShare ?? null : null;
-        } else value = summary.current[input.metric];
-        const missingDates = summary.daily.current.filter((day) => !day.complete).map((day) => day.date);
-        if (missingDates.length) gaps.push(`${label}缺少 ${missingDates.join('、')} 的完整订单或筛选字段。`);
-        if (value === null && !missingDates.length) gaps.push(`${label}缺少可计算的指标值。`);
-        return { datasetId: dataset.id, label: store.scope === 'demo' ? '模拟订单' : sourceLabel(dataset), period, value, coverage: summary.coverage.current, missingDates };
-      };
-      const baseline = measure(datasets[0], input.baseline, '基线');
-      const observation = measure(datasets[1], input.observation, '观察期');
-      const target = plan.target ?? (tracking ? baseline.value ?? undefined : undefined);
-      if (target === undefined) gaps.push('观察指标还没有目标值。');
-      if (tracking?.missingSide) gaps.push('请补录这个观察期的副指标，才能判定效果。');
-      const met = target !== undefined && observation.value !== null && observation.value >= target
-        && side.every((item) => item.target === undefined || (item.operator === 'max' ? item.actual <= item.target : item.actual >= item.target));
-      const reviewVersion = action.version + 1;
-      const review: ActionReview = { id: `${action.id}-review-${reviewVersion}`, version: reviewVersion,
-        scope: store.scope, metricVersion: context.metricVersion ?? normalizationVersion, metric: input.metric, target, side, filters: context.filters,
-        baseline, observation, gaps, evaluation: gaps.length ? 'insufficient' : met ? 'met' : 'unmet' };
-      if (action.review && exact({ ...action.review, id: '', version: 0 }, { ...review, id: '', version: 0 })) return action;
+      if (action.progressId) fail('请在进度监控查看该行动。', 409);
+      const measurement = measureReview(round, action, body.input);
+      if (action.review && sameActionReview(action.review, measurement)) return action;
       if (action.version !== body.version) stale('行动记录已更新，请核对后重新回看。', action);
-      if (action.review && !tracking) withdrawActionFeedback(body.roundId, action.id);
-      return updateAction({ ...action, version: action.version + 1, review });
+      if (action.review) withdrawActionFeedback(body.roundId, action.id);
+      return saveActionReview(action, measurement);
     });
   }
   function ratings(ids: string[]) {
@@ -569,9 +597,9 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
     return updated;
   }
   const progress = createProgress(db, { transaction: deps.transaction, getStore: deps.getStore, getBinding: deps.getBinding,
-    requireRound, actionTarget, updateAction, reviewPlan, reviewAction: (body, missingSide) => reviewActionRecord(body, { missingSide }),
+    requireRound, actionTarget, updateAction, measureReview: (round, action, input) => measureReview(round, action, input, true), saveActionReview,
     actionFeedback: (roundId, id) => one<Feedback>("SELECT value FROM evolution_feedback WHERE round_id = ? AND target_id = ? AND kind = 'action'", roundId, id),
-    saveFeedback, draftSeed, generateDraft, saveDraft,
+    saveFeedback: (body) => saveFeedback(body, true), draftSeed, generateDraft, saveDraft,
     insertAction: (roundId, action) => {
       db.prepare('INSERT INTO evolution_actions VALUES (?, ?, ?, ?)').run(action.id, roundId, actionsFor(roundId).length + 1, JSON.stringify(action));
       db.prepare('INSERT INTO evolution_action_revisions VALUES (?, ?, ?)').run(action.id, action.version, JSON.stringify(action));
@@ -580,5 +608,5 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
       && conditions(item) === conditions(entry) && methodKey(item) === methodKey(entry)
       && actionMethod(item) === actionMethod(entry)),
   });
-  return { progress, registerRound, trackCall, roundData, retryReport, actionForRound, saveFeedback, feedbackHistory, draftSeed, generateDraft, saveDraft, visibleDrafts, manageExperience, preserveSupport, chooseAction, setAction, setReviewPlan, reviewActionRecord, rate, ratings, actionStrategy, memoryUses, lookupDraft };
+  return { progress, registerRound, trackCall, trackAttachmentExperience, roundData, retryReport, actionForRound, saveFeedback, feedbackHistory, draftSeed, generateDraft, saveDraft, visibleDrafts, manageExperience, preserveSupport, chooseAction, setAction, setReviewPlan, reviewActionRecord, rate, ratings, actionStrategy, memoryUses, lookupDraft };
 }

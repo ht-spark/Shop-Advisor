@@ -1,10 +1,19 @@
-/* Hallmark · shape: two-screen welcome and setup · genre: modern-minimal · theme: custom · job: try · idea: "Shop owners enter through the question the app helps answer" · vibe: "oversized type and refracted daylight"
- * paper: oklch(99% 0.003 198) · accent: oklch(47% 0.13 237) · display: PingFang SC · body: Geist Variable · hero: poster · nav: wordmark and skip · footer: none · imagery: none · signature: blue-green light on both edges of the 小店参谋 headline
- * axes: light/grotesk-heavy/cool · posture: restrained · v2.0.0 */
-/* Hallmark · pre-emit critique: P4 H5 E4 S4 R5 V4 · weakest: S, the lead now names the order data and the decision it supports */
+/* Hallmark · shape: two-screen welcome and setup · genre: modern-minimal · theme: custom · job: try · idea: "A brush-lettered shop sign welcomes the shop owner" · vibe: "ink brush and refracted daylight"
+ * paper: oklch(99% 0.003 198) · accent: oklch(47% 0.13 237) · display: Ma Shan Zheng · body: Geist Variable · hero: poster · nav: wordmark and skip · footer: none · imagery: none · signature: the four brush-lettered characters 小店参谋
+ * axes: light/handwritten/cool · posture: restrained · v2.0.0 */
+/* Hallmark · pre-emit critique: P4 H5 E4 S5 R5 V4 · the four-character name carries the lettering while a smaller line states the job */
 /* Hallmark · waive 79 · poster posture, with the edge light reaching into the lower fold · the welcome and setup each occupy one viewport by design, as in the supplied reference */
 /* Hallmark · dismissed 77 · each onboarding step is intentionally one screen with its own task */
-/* Hallmark · hero-review: in-thread · enlarged the headline and softened the side light · finish-review: in-thread · both screens fit at the checked desktop and mobile sizes */
+/* Hallmark · finish-review: in-thread · reviewed the packaged web build at desktop and mobile widths */
+
+@font-face {
+  font-family: 'Ma Shan Zheng';
+  src: url('/fonts/ma-shan-zheng-shop.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  unicode-range: U+53C2, U+5C0F, U+5E97, U+8C0B;
+}
 
 :root {
   --color-onboarding-paper: oklch(99% 0.003 198);
@@ -23,8 +32,10 @@
   --font-onboarding-display: var(--font-system);
   --font-onboarding-body: "Geist Variable", var(--font-system);
   --font-onboarding-mark: var(--font-serif);
+  --font-onboarding-lettering: 'Ma Shan Zheng', var(--font-onboarding-mark);
   --onboarding-gutter: clamp(var(--space-md), 5.4vw, 5rem);
-  --onboarding-title: clamp(2.6rem, 1.2rem + 7.5vw, 6.8rem);
+  --onboarding-title: clamp(3.75rem, 1.6rem + 10vw, 10.5rem);
+  --onboarding-tagline: clamp(1.375rem, 1rem + 2.25vw, 2.625rem);
   --onboarding-setup-title: clamp(2.6rem, 1.25rem + 3.5vw, 4.6rem);
   --onboarding-duration: 140ms;
 }
@@ -107,7 +118,22 @@
   text-wrap: balance;
 }
 
-.onboarding-intro h1 span { display: block; }
+.onboarding-intro h1 {
+  font-family: var(--font-onboarding-lettering);
+  font-weight: 400;
+  line-height: 1.04;
+  letter-spacing: -0.02em;
+}
+
+.onboarding-tagline {
+  margin-block-start: var(--space-md);
+  font-family: var(--font-onboarding-display);
+  font-size: var(--onboarding-tagline);
+  font-weight: 650;
+  line-height: 1.35;
+  text-wrap: balance;
+}
+
 .onboarding-setup h1 { font-size: var(--onboarding-setup-title); }
 
 .onboarding-lede {

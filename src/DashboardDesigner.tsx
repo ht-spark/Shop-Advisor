@@ -97,7 +97,7 @@ export function DashboardDesigner({ titleId = 'board-designer-title', draftKey, 
     let summaryText: string | undefined;
     try {
       const catalog = { current: optionsFor(context.current), 7: optionsFor(7), 14: optionsFor(14), range: dataset.range };
-      await streamDashboard({ id: crypto.randomUUID(), modelId: model.id, thinkingLevel, history: history.slice(-16), prompt,
+      await streamDashboard({ id: crypto.randomUUID(), storeId: context.analysisStoreId, modelId: model.id, thinkingLevel, history: history.slice(-16), prompt,
         catalog, context: { storeName: context.storeName, current: context.current, filters: context.filters }, preset, draft, attachments },
       (event) => {
         if (controller.signal.aborted) return;
@@ -182,7 +182,7 @@ export function DashboardDesigner({ titleId = 'board-designer-title', draftKey, 
     readingRef.current = true;
     setReading(true);
     setAttachmentError('');
-    const results = await Promise.allSettled(files.map(readDashboardAttachment));
+    const results = await Promise.allSettled(files.map((file) => readDashboardAttachment(file, context.analysisStoreId)));
     setAttachments((current) => [...current, ...results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])]);
     setAttachmentError(results.flatMap((result) => result.status === 'rejected' ? [String(result.reason?.message ?? result.reason)] : []).join(' '));
     readingRef.current = false;

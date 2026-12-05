@@ -6,7 +6,7 @@ import { generateExperience, getRoundEvolution, getExperienceRating, planActionR
 import type { SemanticSelection } from './SemanticsWorkspace';
 import { showTrace, type AnalysisRound } from './analysisTrace';
 
-const feedbackLabels = { accurate: '判断准确', corrected: '需要纠偏', unverified: '尚未核实', met: '达预期', unmet: '未达预期', insufficient: '数据不足', withdrawn: '已撤回' } as const;
+const feedbackLabels = { accurate: '判断准确', corrected: '需要纠偏', unverified: '尚未核实', met: '达预期', unmet: '未达预期', insufficient: '数据不足', 'owner-confirmed': '店主确认有效', withdrawn: '已撤回' } as const;
 const useLabels = { matched: '已匹配', adopted: '已采用', skipped: '已跳过' };
 const draftLabels = { pending: '待审核', published: '已通过审核', review: '待复核' };
 const reviewMetrics = { ...metrics, bundle_share: '组合订单占比' };

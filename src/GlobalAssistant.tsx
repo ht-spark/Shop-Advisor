@@ -2,10 +2,12 @@ import { ArrowLeft, ArrowUp, Check, ChevronDown, History, MessageSquareText, Pen
 import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ComposerAttachments, ComposerUpload, submitComposerOnEnter } from './ComposerAttachments';
 import { ClarificationDialog } from './ClarificationDialog';
-import { assistantHelp, assistantPages, helpEntry, semanticTabs, type AssistantContext, type AssistantSource, type AssistantTarget, type FillCandidate, type FillDraft, type FillReceipt, type FillState, type HelpTarget, type StoreFill } from './assistantProtocol';
+import { assistantPages, semanticTabs, type AssistantContext, type AssistantSource, type AssistantTarget, type FillCandidate, type FillDraft, type FillReceipt, type FillState, type StoreFill } from './assistantProtocol';
+import { assistantHelp, guideArticle, guideSections, type HelpDestination, type HelpTarget } from './assistantHelp';
+import guideMarkdown from '../docs/小店参谋使用说明.md?raw';
 import { formatRange, metrics, timeSlots } from './orders';
 import { attachmentAccept, readPiAttachment, streamAssistant, type Clarification, type PiAttachment, type PiHistory, type SavedModel } from './piApi';
-import { entryKinds, memoryKinds, type DataScope, type EntryInput, type SemanticStore } from './semantics';
+import { entryKinds, memoryKinds, type DataScope, type EntryInput, type SemanticStore, type StoreDeletion } from './semantics';
 import { confirmFill, deleteAssistantSession, editFill, editStoreFill, getFillState, previewFill, SemanticRequestError } from './semanticsApi';
 import type { SemanticSelection } from './SemanticsWorkspace';
 import type { ThinkingLevel } from './modelOptions';
@@ -13,7 +15,8 @@ import './styles/global-assistant.css';
 
 const EntryEditor = lazy(() => import('./SemanticsWorkspace').then(({ EntryEditor }) => ({ default: EntryEditor })));
 const StoreEditor = lazy(() => import('./SemanticsWorkspace').then(({ StoreEditor }) => ({ default: StoreEditor })));
-const storageKey = 'shop-advisor.global-assistant';
+const MarkdownContent = lazy(() => import('./AnalysisMessage').then(({ MarkdownContent }) => ({ default: MarkdownContent })));
+import { assistantStorageKey as storageKey } from './storeStorage';
 const scopeNames: Record<DataScope, string> = { business: '经营数据', demo: '演示数据' };
 const groups = [
   { title: '行业知识与指标口径', kinds: ['knowledge', 'metric_definition'] },
@@ -22,8 +25,9 @@ const groups = [
 ];
 const defaultQuestions = { dashboard: ['对比期怎么算？', '怎么导入后续订单？'], analysis: ['如何配置模型？', '怎么继续之前的分析？'],
   semantics: ['怎么设置下午茶时段？', '怎么添加指标口径？'], experience: ['如何审核经验卡？', '怎么管理门店记忆？'],
-  memory: ['怎么管理门店记忆？', '怎么记录临时事件？'] };
-type Message = PiHistory[number] & { id: string; help?: HelpTarget[]; fallback?: boolean; periods?: AssistantContext['periods']; files?: string[] };
+  memory: ['怎么管理门店记忆？', '怎么记录临时事件？'], progress: ['怎么导入后续订单？', '怎样确认方案有效？'] };
+const guide = guideSections(guideMarkdown);
+type Message = PiHistory[number] & { id: string; help?: HelpTarget[]; fallback?: boolean; suggested?: boolean; periods?: AssistantContext['periods']; files?: string[] };
 type Session = {
   id: string; messages: Message[]; title?: string; updatedAt?: string; target?: AssistantTarget; question?: Clarification;
 };
@@ -32,12 +36,15 @@ const newSession = (): Session => ({ id: crypto.randomUUID(), messages: [] });
 const sessionTitle = (session: Session) => session.title || session.messages.find(({ author }) => author === 'user')?.text.replace(/\s+/g, ' ').trim().slice(0, 48) || '新会话';
 const hasHistory = (session: Session) => Boolean(session.messages.length || session.question || session.title || session.updatedAt);
 const historyDate = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-function loadSessions(key: string, storeId?: string): SessionRecord {
+function loadSessions(key: string, storeId?: string, deletions: StoreDeletion[] = []): SessionRecord {
   try {
+    const retained = ({ id, target }: Session) => !deletions.some((deletion) => deletion.sessionIds.includes(id)
+      || (target && 'storeId' in target && target.storeId === deletion.storeId));
     const record = JSON.parse(localStorage.getItem(key) ?? 'null') as SessionRecord | null;
-    if (record?.items?.some((item: Session) => item.id === record.active)) return record;
+    const savedItems = record?.items?.filter(retained) ?? [];
+    if (savedItems.length) return { items: savedItems, active: savedItems.find(({ id }) => id === record?.active)?.id ?? savedItems[0].id };
     const legacy = JSON.parse(localStorage.getItem(storageKey) ?? 'null') as SessionRecord | null;
-    const items = legacy?.items.filter(({ target }) => (target && 'storeId' in target ? target.storeId : undefined) === storeId) ?? [];
+    const items = legacy?.items.filter(retained).filter(({ target }) => (target && 'storeId' in target ? target.storeId : undefined) === storeId) ?? [];
     if (items.length) return { active: items.find(({ id }) => id === legacy?.active)?.id ?? items[0].id, items };
   } catch { /* The current window can still start a session. */ }
   const item = newSession();
@@ -172,13 +179,14 @@ function SessionDialog({ session, action, saving, onClose, onSubmit }: {
   </dialog>;
 }
 
-export function GlobalAssistant({ context, pageStore, stores, model, thinkingLevel, navigate, changed, open, setOpen, chooseStore }: {
+export function GlobalAssistant({ context, pageStore, stores, model, thinkingLevel, navigate, changed, open, setOpen, chooseStore, deletions }: {
   context: AssistantContext; pageStore?: SemanticStore; stores: SemanticStore[]; model: SavedModel | null; thinkingLevel?: ThinkingLevel;
-  navigate: (target: HelpTarget | SemanticSelection, trigger: HTMLElement) => void; changed: () => void;
+  navigate: (target: HelpDestination | SemanticSelection, trigger: HTMLElement) => void; changed: () => void;
   open: boolean; setOpen: (open: boolean) => void; chooseStore: (id: string) => void;
+  deletions?: StoreDeletion[];
 }) {
   const sessionKey = `${storageKey}.${pageStore?.id ?? 'unassigned'}`;
-  const [record, setRecord] = useState(() => loadSessions(sessionKey, pageStore?.id));
+  const [record, setRecord] = useState(() => loadSessions(sessionKey, pageStore?.id, deletions));
   const session = record.items.find(({ id }) => id === record.active)!;
   const [historyOpen, setHistoryOpen] = useState(false);
   const [operation, setOperation] = useState<{ id: string; action: 'rename' | 'delete' }>();
@@ -208,6 +216,7 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
   const historyButton = useRef<HTMLButtonElement>(null);
   const textField = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
+  const helpMenu = useRef<HTMLDetailsElement>(null);
   const tail = useRef<HTMLDivElement>(null);
   const controller = useRef<AbortController>(null);
   const loadedSession = useRef<string>(undefined);
@@ -270,10 +279,15 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
     setAnswering(false);
     if (restore) requestAnimationFrame(() => launcher.current?.focus({ preventScroll: true }));
   }
-  function go(target: HelpTarget | SemanticSelection) {
+  function go(target: HelpDestination | SemanticSelection) {
     if (!launcher.current) return;
     close(false);
     navigate(target, launcher.current);
+  }
+
+  function explain(title: string) {
+    if (helpMenu.current) helpMenu.current.open = false;
+    void send(title, 'help');
   }
 
   function switchSession(next?: string) {
@@ -353,7 +367,7 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
     try {
       for (const file of additions.slice(0, 3 - files.length)) {
         try {
-          const parsed = await readPiAttachment(file, undefined, session.id);
+          const parsed = await readPiAttachment(file, target && 'storeId' in target ? target.storeId : pageStore?.id, session.id);
           if ('text' in parsed && !parsed.text.trim()) throw new Error(`${file.name} 没有可读取的文字。`);
           if ('data' in parsed && !model?.vision) issues.push(`${file.name} 需要支持图片的模型。可以切换模型后发送。`);
           next.push(parsed);
@@ -400,7 +414,7 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
           const links = event.help;
           const mode = event.mode ?? (event.draft || event.question ? 'fill' : 'help');
           const assistant: Message = { id: crypto.randomUUID(), author: 'assistant', text: event.fallback ? '' : reply.trim(), help: links,
-            fallback: event.fallback, periods: links?.includes('period') ? context.periods : undefined };
+            fallback: event.fallback, suggested: event.suggested, periods: !event.suggested && links?.includes('period') ? context.periods : undefined };
           patch({ messages: [...messageHistory, outgoing, ...(assistant.text || links?.length ? [assistant] : [])],
             updatedAt: new Date().toISOString(), target: event.draft?.target ?? session.target,
             question: mode === 'fill' ? event.question : session.question });
@@ -498,7 +512,7 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
   return <div ref={panelRoot} className="global-assistant" data-analysis={context.page === 'analysis'} data-open={open}>
     <button ref={launcher} type="button" className="button button-outline global-assistant-launcher" aria-label="全局助手"
       aria-expanded={open} aria-controls={open ? 'global-assistant-panel' : undefined} onClick={() => open ? close() : show()}>
-      <MessageSquareText size={18} aria-hidden="true" /><span>全局助手</span>
+      <MessageSquareText size={15} aria-hidden="true" /><span>全局助手</span>
     </button>
     {open && <section id="global-assistant-panel" className="global-assistant-panel" role="dialog" aria-labelledby="global-assistant-title"
       onKeyDown={(event) => {
@@ -553,21 +567,27 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
           <p className="assistant-muted">可问「{pageLabel}」里的操作，也可描述门店情况来填写资料。</p>
           {defaultQuestions[context.page].map((query) => <button type="button" className="text-button" key={query} disabled={busy}
             onClick={() => void send(query, 'help')}>{query}</button>)}
-          <details><summary>浏览功能帮助</summary>
-            <div>{assistantHelp.map(({ id, title }) => <button key={id} type="button" className="text-button" disabled={busy}
-              onClick={() => void send(title, 'help')}>{title}</button>)}</div>
-          </details>
         </div>}
+        <details className="assistant-suggestions" ref={helpMenu}><summary>浏览功能帮助</summary>
+          <div>{assistantHelp.map(({ id, title }) => <button key={id} type="button" className="text-button" disabled={busy}
+            onClick={() => explain(title)}>{title}</button>)}</div>
+        </details>
         <div className="assistant-messages" role="log" aria-label="全局助手消息">
           {session.messages.map((item) => <div key={item.id} className="assistant-message" data-author={item.author}>
             {item.text && <p>{item.text}</p>}
             {item.files?.length ? <small>附件 {item.files.join('、')}</small> : null}
             {item.periods && <p className="assistant-muted">本期 {formatRange(item.periods.current, true)}<br />对比期 {formatRange(item.periods.previous, true)}</p>}
+            {item.suggested && <p>可以告诉我想完成哪一步，或选择下面的功能。</p>}
             {item.help?.map((id) => {
-              const entry = helpEntry(id);
-              return entry && <section className="assistant-help-entry" key={id}>
-                {item.fallback && <><h3>{entry.title}</h3><p>{entry.prerequisite}</p><ol>{entry.steps.map((step) => <li key={step}>{step}</li>)}</ol></>}
-                <button className="text-button assistant-link" type="button" onClick={() => go(id)}>{entry.link}</button>
+              const entry = assistantHelp.find((topic) => topic.id === id);
+              if (!entry) return null;
+              if (item.suggested) return <button className="text-button assistant-link" type="button" key={id} disabled={busy}
+                onClick={() => explain(entry.title)}>{entry.title}</button>;
+              const article = item.fallback ? guideArticle(id, guide) : undefined;
+              const navigation = entry.navigation;
+              return <section className="assistant-help-entry" key={id}>
+                {article && <><h3>{article.title}</h3><Suspense fallback={null}><MarkdownContent text={article.content} /></Suspense></>}
+                {navigation && <button className="text-button assistant-link" type="button" onClick={() => go(navigation[0])}>{navigation[1]}</button>}
               </section>;
             })}
           </div>)}

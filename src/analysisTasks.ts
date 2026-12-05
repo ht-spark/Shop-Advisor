@@ -1,6 +1,6 @@
 import { analyze, demoDataset, type ActionStatus, type Call, type Confirmation, type Report, type reviewAction } from './demo';
 import { dimensions, makeContext, metricKeys, sceneKeys, type Context, type Metric, type Period } from './orders';
-import type { SemanticSnapshot } from './semantics';
+import { emptyStoreDatasetId, type SemanticSnapshot, type StoreDeletion } from './semantics';
 import type { PiClarification, WorkbookAttachment } from './piApi';
 import { finishTraceCalls, type AnalysisRound } from './analysisTrace';
 import { cleanEdition } from './buildEdition';
@@ -36,6 +36,14 @@ export type AnalysisTask = {
 
 export const taskStorageKey = 'shop-advisor-demo.tasks.v1';
 export const selectedTaskKey = 'shop-advisor-demo.selected-task';
+export const legacyTaskKeys = ['shop-advisor-demo.records.v2', 'shop-advisor-demo.records.v1'];
+
+export function taskWasDeleted(task: Partial<AnalysisTask> & { report?: Report }, deletion: StoreDeletion) {
+  return task.storeId === deletion.storeId || Boolean(task.id && deletion.taskIds.includes(task.id))
+    || [task.context, task.report?.context, task.diagnosis?.report?.context, ...(Array.isArray(task.rounds) ? task.rounds.map(({ context }) => context) : [])]
+      .some((context) => context && ((context.analysisStoreId ?? context.storeId) === deletion.storeId
+        || context.datasetId === emptyStoreDatasetId(deletion.storeId) || deletion.datasetIds.includes(context.datasetId)));
+}
 
 export function taskBelongsToStore(task: AnalysisTask, storeId: string, bindings: Record<string, string>) {
   const belongs = (context: Context) =>
@@ -69,7 +77,7 @@ export function readTasks(): AnalysisTask[] {
       })) : [];
     }
     if (cleanEdition) return [];
-    const legacy: unknown = JSON.parse(localStorage.getItem('shop-advisor-demo.records.v2') ?? localStorage.getItem('shop-advisor-demo.records.v1') ?? '[]');
+    const legacy: unknown = JSON.parse(legacyTaskKeys.map((key) => localStorage.getItem(key)).find((value) => value !== null) ?? '[]');
     if (!Array.isArray(legacy)) return [];
     return legacy.flatMap((item) => {
       if (!item || typeof item.id !== 'string' || typeof item.prompt !== 'string' || !item.report?.context || !Array.isArray(item.report.calls)) return [];

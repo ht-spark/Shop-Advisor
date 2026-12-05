@@ -8,7 +8,7 @@ export type ExperienceUse = {
   entry: SemanticEntry; status: 'matched' | 'adopted' | 'skipped'; reason: string; relatedId?: string; helpful?: boolean;
 };
 export type RecallCandidate = Pick<ExperienceUse, 'entry' | 'status' | 'reason'>;
-export type ActionPlan = { type: string; title: string; detail: string; when: string; watch: string };
+export type ActionPlan = { type: string; title: string; detail: string; when: string; watch: string; reason?: string; scope?: string; stopCondition?: string };
 export type ActionDecision = {
   reason?: Confirmation; defaultAction: ActionPlan; actual: ActionPlan; candidates: RecallCandidate[];
   adopted?: string;
@@ -21,18 +21,20 @@ export type ActionRecord = {
 };
 export type SideMetric = { name: string; baseline?: number; target?: number; actual: number; operator: 'min' | 'max'; source?: 'owner' };
 export type ReviewInput = {
-  baseline: DateRange; observation: DateRange; metric: Metric | 'bundle_share'; target?: number; side?: SideMetric[];
+  baseline: DateRange; observation: DateRange; metric: Metric | 'bundle_share'; target?: number; direction?: 'min' | 'max'; side?: SideMetric[];
   baselineDataset?: Dataset; observationDataset?: Dataset;
 };
-export type ReviewPlan = Pick<ReviewInput, 'baseline' | 'observation' | 'metric' | 'target'> & { side?: Pick<SideMetric, 'name' | 'target' | 'operator'>[] };
-export type ActionReview = {
-  id: string; version: number; scope: DataScope; metric: ReviewInput['metric']; target?: number;
+export type ReviewPlan = Pick<ReviewInput, 'baseline' | 'observation' | 'metric' | 'target' | 'direction'> & { side?: Pick<SideMetric, 'name' | 'target' | 'operator'>[] };
+export type ReviewMeasurement = {
+  scope: DataScope; metric: ReviewInput['metric']; target?: number; direction?: 'max';
   baseline: ReviewPeriod; observation: ReviewPeriod; side: SideMetric[]; filters: Filters; metricVersion: string;
   gaps: string[]; evaluation: 'met' | 'unmet' | 'insufficient';
 };
+export type ActionReview = ReviewMeasurement & { id: string; version: number };
 type ReviewPeriod = { datasetId: string; label: string; period: DateRange; value: number | null; coverage: Summary['coverage']['current']; missingDates: string[] };
 type DiagnosisContent = { kind: 'diagnosis'; verdict: 'accurate' | 'corrected' | 'unverified'; owner: OwnerEvidence; evidenceIds: string[]; dimension?: Dimension };
-type ActionContent = { kind: 'action'; verdict: 'met' | 'unmet' | 'insufficient'; note: string; reviewVersion: number };
+type ActionContent = { kind: 'action'; verdict: 'met' | 'unmet' | 'insufficient'; note: string; reviewVersion: number }
+  | { kind: 'action'; verdict: 'owner-confirmed'; note: string };
 export type FeedbackContent = DiagnosisContent | ActionContent | { kind: 'diagnosis' | 'action'; verdict: 'withdrawn' };
 export type Feedback = {
   id: string; version: number; taskId: string; roundId: string; targetId: string; storeId: string; scope: DataScope;

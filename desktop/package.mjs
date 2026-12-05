@@ -45,12 +45,14 @@ try {
     ['@earendil-works/pi-coding-agent', '@earendil-works/pi-schema', 'mammoth', 'node-pty', 'unpdf', 'xlsx', 'yauzl'].map((name) => [name, dependencies[name]]),
   );
   await mkdir(desktop, { recursive: true });
+  await mkdir(join(source, 'docs'));
   await Promise.all([
     writeFile(join(source, 'package.json'), JSON.stringify({
       name: clean ? 'shop-advisor-workspace' : name, version, productName, type: 'module', main: 'desktop/main.mjs', dependencies: runtimeDependencies,
     })),
     symlink(join(root, 'node_modules'), join(source, 'node_modules'), 'dir'),
     cp(frontend, join(source, 'dist'), { recursive: true }),
+    copyFile(join(root, 'docs', '小店参谋使用说明.md'), join(source, 'docs', '小店参谋使用说明.md')),
     copyFile(join(root, 'nativeModelExtension.mjs'), join(desktop, 'nativeModelExtension.mjs')),
     build({
       entryPoints: { main: join(root, 'desktop', 'main.mjs'), 'pi-handler': join(root, 'piServer.ts') },

@@ -3,15 +3,15 @@ import type { DatabaseSync } from 'node:sqlite';
 import { SemanticError } from './businessSemantics';
 import { demoReviewDataset } from './src/demo';
 import { dateCount, datesIn, includesDate, isDate, shiftDate, type Dataset, type DateRange } from './src/orders';
-import type { ActionProgress, ProgressIdentity, ProgressRevision, ProgressSettings, ProgressStart, ProgressVersion } from './src/actionProgress';
-import type { ActionRecord, DraftSave, ExperienceDraft, Feedback, FeedbackRequest, ReviewInput, ReviewPlan, RoundRecord } from './src/evolution';
+import { progressMetrics, type ActionProgress, type ProgressConfirmation, type ProgressIdentity, type ProgressMetric, type ProgressReview, type ProgressRevision, type ProgressSettings, type ProgressStart, type ProgressVersion } from './src/actionProgress';
+import type { ActionRecord, DraftSave, ExperienceDraft, Feedback, FeedbackContent, FeedbackRequest, ReviewInput, ReviewMeasurement, RoundRecord } from './src/evolution';
 import type { DatasetBinding, EntryInput, SemanticEntry, SemanticStore } from './src/semantics';
 
 export const progressSchema = `
-  CREATE TABLE action_progress (id TEXT PRIMARY KEY, store_id TEXT NOT NULL REFERENCES stores(id), value TEXT NOT NULL);
-  CREATE INDEX action_progress_store ON action_progress(store_id);
-  CREATE TABLE progress_order_datasets (id TEXT PRIMARY KEY, store_id TEXT NOT NULL REFERENCES stores(id), value TEXT NOT NULL);
-  CREATE INDEX progress_order_store ON progress_order_datasets(store_id);
+  CREATE TABLE IF NOT EXISTS action_progress (id TEXT PRIMARY KEY, store_id TEXT NOT NULL REFERENCES stores(id), value TEXT NOT NULL);
+  CREATE INDEX IF NOT EXISTS action_progress_store ON action_progress(store_id);
+  CREATE TABLE IF NOT EXISTS progress_order_datasets (id TEXT PRIMARY KEY, store_id TEXT NOT NULL REFERENCES stores(id), value TEXT NOT NULL);
+  CREATE INDEX IF NOT EXISTS progress_order_store ON progress_order_datasets(store_id);
 `;
 
 type DraftSeed = { seed: EntryInput; feedback: Feedback; existing: ExperienceDraft | undefined };
@@ -19,12 +19,12 @@ type Dependencies = {
   transaction: <T>(write: () => T) => T;
   getStore: (id: string) => SemanticStore | undefined;
   getBinding: (id: string) => DatasetBinding | undefined;
-  requireRound: (taskId: string, roundId: string) => RoundRecord & { title: string };
+  requireRound: (taskId: string, roundId: string) => RoundRecord & { title: string; modelId?: string };
   actionTarget: (roundId: string, id: string) => ActionRecord;
   updateAction: (action: ActionRecord) => ActionRecord;
   insertAction: (roundId: string, action: ActionRecord) => void;
-  reviewPlan: (plan: ReviewPlan) => ReviewPlan;
-  reviewAction: (input: { taskId: string; roundId: string; id: string; version: number; input: ReviewInput }, missingSide?: boolean) => ActionRecord;
+  measureReview: (round: RoundRecord, action: ActionRecord, input: ReviewInput) => ReviewMeasurement;
+  saveActionReview: (action: ActionRecord, measurement: ReviewMeasurement) => ActionRecord;
   actionFeedback: (roundId: string, id: string) => Feedback | undefined;
   saveFeedback: (body: FeedbackRequest) => Feedback;
   draftSeed: (id: string, version: number) => DraftSeed;
@@ -32,12 +32,26 @@ type Dependencies = {
   saveDraft: (input: DraftSave) => ExperienceDraft;
   findSame: (entry: SemanticEntry) => SemanticEntry | undefined;
 };
+export type ProgressQuery = { metric: ProgressMetric; direction?: ReviewInput['direction']; target?: number; evidence?: string };
+export type ProgressAnalysis = {
+  modelId?: string;
+  diagnosis: { question: string; finding: RoundRecord['finding']; dimension: RoundRecord['report']['dimension']; metric: RoundRecord['context']['metric']; reason?: ActionRecord['decision']['reason'] };
+  plan: ActionRecord['plan'];
+  baseline: DateRange; observation: DateRange; previousMetric?: ProgressMetric; filters: ActionRecord['context']['filters'];
+};
+export type ProgressAnalyzer = (context: ProgressAnalysis, query: (input: ProgressQuery) => ReviewMeasurement) => Promise<
+  { primary: ProgressMetric; summary?: string; unmeasured?: string[] } | undefined
+>;
 const validText = (value: unknown, max: number) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 const fail = (message: string, status = 400): never => { throw new SemanticError(message, status); };
 const stamp = () => new Date().toISOString();
 const activeVersion = (item: ActionProgress) => item.versions.find(({ action }) => action.id === item.activeId)!;
+const reviewMetricTerms: Record<ProgressMetric, RegExp> = {
+  orders: /订单量|订单数|单量/, revenue: /营业额|营收|销售额/, ticket: /客单价|每单金额/, bundle_share: /组合单.*占比|套餐.*占比/,
+};
 
 export function createProgress(db: DatabaseSync, deps: Dependencies) {
+  const reviewing = new Map<string, Promise<ActionProgress>>();
   function storeFor(id: string) {
     const store = deps.getStore(id);
     return store && !store.deletedAt ? store : fail('请选择有效的门店。', 404);
@@ -90,8 +104,7 @@ export function createProgress(db: DatabaseSync, deps: Dependencies) {
       }
       const action = deps.updateAction({ ...source, progressId: id, executedOn, status: 'done', version: source.version + 1 });
       const version = { ...oldVersion, action, roundId: round.roundId, addedAt: oldVersion?.addedAt ?? stamp(),
-        nextDate: shiftDate(executedOn, frequency), sideWindow: oldVersion?.side?.length ? shiftDate(executedOn, frequency - 1) : undefined,
-        reviews: oldVersion?.reviews ?? [] };
+        nextDate: shiftDate(executedOn, frequency), reviews: oldVersion?.reviews ?? [] };
       if (item) return save({ ...item, activeId: action.id }, version);
       return save({ id, taskId: body.taskId, storeId: store.id, scope: store.scope, title: round.title,
         finding: round.finding.title + '。' + round.finding.body, frequency, versions: [version], activeId: action.id, updatedAt: stamp() });
@@ -117,21 +130,18 @@ export function createProgress(db: DatabaseSync, deps: Dependencies) {
       return save({ ...item, versions: [...item.versions, { action, roundId: round.roundId, change, addedAt: stamp(), reviews: [] }] });
     });
   }
-  function configure(body: ProgressSettings, now = new Date()) {
+  function configure(body: ProgressSettings) {
     return deps.transaction(() => {
       const item = get(body);
-      const version = getVersion(item, body.actionId);
-      if (item.ended || version.outcome && version.outcome.state !== 'withdrawn') fail('已确认有效的执行记录可继续查看。');
+      getVersion(item, body.actionId);
+      if (item.ended) fail('这条跟踪已结束。');
       if (!Number.isInteger(body.frequency) || body.frequency < 1 || body.frequency > 90) fail('回看频率须为 1 至 90 天。');
-      const action = deps.actionTarget(version.roundId, body.actionId);
-      const anchor = action.executedOn ?? today(storeFor(item.storeId), now);
-      const plan = deps.reviewPlan({ baseline: { start: shiftDate(anchor, -7), end: shiftDate(anchor, -7) }, observation: { start: anchor, end: anchor },
-        metric: body.metric, target: body.target, side: body.side?.map(({ name, target, operator }) => ({ name, target, operator })) });
-      if (body.side?.some(({ actual, baseline }) => !Number.isFinite(actual) || (baseline !== undefined && !Number.isFinite(baseline)))) fail('请填写有效的副指标。');
-      const updated = deps.updateAction({ ...action, reviewPlan: plan, review: undefined, version: action.version + 1 });
-      const nextDate = action.executedOn ? shiftDate(version.reviews.at(-1)?.window ?? anchor, body.frequency + (version.reviews.length ? 1 : 0)) : undefined;
-      const sideWindow = version.reviews.at(-1)?.window ?? (nextDate ? shiftDate(nextDate, -1) : undefined);
-      return save({ ...item, frequency: body.frequency }, { ...version, action: updated, nextDate, side: body.side, sideWindow });
+      if (body.frequency === item.frequency) return item;
+      const version = activeVersion(item);
+      const last = version.reviews.at(-1);
+      const anchor = last ? shiftDate(last.window, 1) : version.action.executedOn;
+      const nextDate = anchor ? shiftDate(anchor, body.frequency) : undefined;
+      return save({ ...item, frequency: body.frequency }, { ...version, nextDate });
     });
   }
   function syncDataset(dataset: Dataset) {
@@ -144,7 +154,8 @@ export function createProgress(db: DatabaseSync, deps: Dependencies) {
   function datasets(storeId: string) {
     return db.prepare('SELECT value FROM progress_order_datasets WHERE store_id = ?').all(storeId).map(({ value }) => JSON.parse(String(value)) as Dataset);
   }
-  function review(body: ProgressIdentity, now = new Date(), automatic = false, scheduledDate?: string) {
+  async function review(body: ProgressIdentity, analyze?: ProgressAnalyzer, now = new Date(), scheduledDate?: string) {
+    const automatic = Boolean(scheduledDate);
     const item = get(body);
     const store = storeFor(item.storeId);
     const version = getVersion(item, body.actionId);
@@ -163,20 +174,20 @@ export function createProgress(db: DatabaseSync, deps: Dependencies) {
     const last = version.reviews.at(-1);
     const pending = !automatic && (last?.gap || last?.review?.evaluation === 'insufficient') ? last : undefined;
     const nextWindow = shiftDate(next, -1);
-    const window = pending?.window ?? (automatic ? shiftDate(scheduledDate ?? next, -1)
-      : last && version.sideWindow === last.window ? last.window : nextWindow <= end ? nextWindow : end);
+    const window = pending?.window ?? (scheduledDate ? shiftDate(scheduledDate, -1) : nextWindow <= end ? nextWindow : end);
     if (end < startDate || window > end) {
       if (!automatic) return fail('完整观察区间尚未结束。可缩短回看频率或等到下次回看。');
       return item;
     }
-    const priorReview = version.reviews.find((value) => value.window === window)?.review;
-    const observation = priorReview?.observation.period
+    const priorReview = version.reviews.find((value) => value.window === window);
+    const observation = priorReview?.review?.observation.period ?? priorReview?.observation
       ?? { start: shiftDate(window, 1 - Math.min(item.frequency, dateCount({ start: startDate, end: window }))), end: window };
-    const configured = action.reviewPlan;
     const baselineShift = 7 * Math.ceil(dateCount({ start: startDate, end: observation.end }) / 7);
-    const baseline = priorReview?.baseline.period
+    const baseline = priorReview?.review?.baseline.period
       ?? { start: shiftDate(observation.start, -baselineShift), end: shiftDate(observation.end, -baselineShift) };
-    const metric = configured?.metric ?? (action.plan.watch.includes('组合订单占比') ? 'bundle_share' : 'orders');
+    const key = [item.id, action.id, window, item.frequency, version.nextDate, action.version].join(':');
+    const running = reviewing.get(key);
+    if (running) return running;
     const files = item.scope === 'business' ? datasets(item.storeId) : [];
     const originalBinding = deps.getBinding(action.context.datasetId);
     const pick = (period: DateRange, preferred?: string) => {
@@ -185,25 +196,72 @@ export function createProgress(db: DatabaseSync, deps: Dependencies) {
         && (!dataset.source.timeZone || dataset.source.timeZone === store.timeZone))
         .sort((a, b) => coverage(b) - coverage(a) || Number(b.id === preferred) - Number(a.id === preferred))[0];
     };
-    const side = version.sideWindow === window ? version.side : undefined;
-    const missingSide = !side && version.side?.some(({ target }) => target !== undefined);
-    const input: ReviewInput = { observation, baseline, metric, target: configured?.target, side,
-      baselineDataset: pick(baseline, action.context.datasetId), observationDataset: pick(observation) };
-    let updated = action;
-    let result: ProgressVersion['reviews'][number] = { window, checkedAt: stamp(), automatic };
-    if (item.scope === 'business' && (!input.baselineDataset || !input.observationDataset)) result = { ...result,
-      gap: '缺少可用订单。请导入覆盖 ' + datesIn(baseline).join('、') + ' 和 ' + datesIn(observation).join('、') + ' 的同店订单。' };
-    else {
-      updated = deps.reviewAction({ taskId: item.taskId, roundId: version.roundId, id: action.id, version: action.version, input }, missingSide);
-      result.review = updated.review;
-    }
-    const existing = version.reviews.find((value) => value.window === window);
-    const unchanged = existing && existing.review?.id === result.review?.id && existing.gap === result.gap;
-    const reviews = unchanged ? version.reviews : [...version.reviews.filter((value) => value.window !== window), result].sort((a, b) => a.window.localeCompare(b.window));
-    const nextDate = window >= nextWindow ? shiftDate(window, item.frequency + 1) : next;
-    return save(item, { ...version, action: updated, reviews, nextDate });
+    const baselineDataset = pick(baseline, action.context.datasetId);
+    const observationDataset = pick(observation);
+    const round = deps.requireRound(item.taskId, version.roundId);
+    const saveResult = (result: ProgressReview, measurement?: ReviewMeasurement) => deps.transaction(() => {
+      const current = get(body);
+      const currentVersion = getVersion(current, body.actionId);
+      const currentAction = deps.actionTarget(currentVersion.roundId, body.actionId);
+      if (current.ended || current.activeId !== item.activeId || current.frequency !== item.frequency || currentVersion.nextDate !== version.nextDate
+        || currentAction.version !== action.version || currentVersion.outcome?.state !== version.outcome?.state) return current;
+      const updated = measurement ? deps.saveActionReview(currentAction, measurement) : currentAction;
+      const reviews = [...currentVersion.reviews.filter((value) => value.window !== window), { ...result, review: measurement ? updated.review : undefined }]
+        .sort((a, b) => a.window.localeCompare(b.window));
+      const nextDate = window >= nextWindow ? shiftDate(window, item.frequency + 1) : next;
+      return save(current, { ...currentVersion, action: updated, reviews, nextDate });
+    });
+    const work = (async () => {
+      const result = { window, observation, checkedAt: stamp(), automatic };
+      if (item.scope === 'business' && (!baselineDataset || !observationDataset)) {
+        return saveResult({ ...result, gap: '缺少可用订单。请导入覆盖 ' + datesIn(baseline).join('、') + ' 和 ' + datesIn(observation).join('、') + ' 的同店订单。' });
+      }
+      const queried = new Map<ProgressMetric, { measurement: ReviewMeasurement; hasTarget: boolean }>();
+      const planText = [action.plan.title, action.plan.detail, action.plan.watch].join('\n');
+      const query = ({ metric, target, direction, evidence }: ProgressQuery) => {
+        if (!Object.hasOwn(progressMetrics, metric)) return fail('该指标暂不支持订单回看。');
+        get(body);
+        const quote = evidence?.trim();
+        const numbers = quote?.match(/\d+(?:\.\d+)?/g)?.map(Number);
+        if ((target !== undefined || direction === 'max') && (!quote || !planText.includes(quote) || !reviewMetricTerms[metric].test(quote)
+          || (target !== undefined && !numbers?.includes(target)))) return fail('请使用当前方案中与该指标相关的原文目标。');
+        const measurement = deps.measureReview(round, action, { observation, baseline, metric, target, direction, baselineDataset, observationDataset });
+        queried.set(metric, { measurement, hasTarget: target !== undefined });
+        return measurement;
+      };
+      const previousMetric = last?.review?.metric;
+      let analysis;
+      try {
+        analysis = await analyze?.({ modelId: round.modelId, diagnosis: { question: round.title, finding: round.finding, dimension: round.report.dimension,
+          metric: round.context.metric, reason: action.decision.reason }, plan: action.plan, baseline, observation, previousMetric, filters: action.context.filters }, query);
+      } catch {
+        // The same scoped tool still provides measurements if the configured model is unavailable.
+      }
+      const selected = analysis && queried.get(analysis.primary);
+      const unmeasured = [
+        ...['售罄时间', '损耗'].filter((name) => action.plan.watch.includes(name)),
+        ...(selected && Array.isArray(analysis?.unmeasured) ? analysis.unmeasured.slice(0, 5).map((value) => validText(value, 80)).filter(Boolean) : []),
+      ];
+      if (!selected || !analysis) {
+        const watched = action.plan.watch.split(/[、，,；;]/).flatMap((text) =>
+          (Object.keys(reviewMetricTerms) as ProgressMetric[]).filter((key) => reviewMetricTerms[key].test(text)));
+        const metric = watched[0] ?? (round.report.dimension === 'product_mix' ? 'ticket' : round.context.metric);
+        return saveResult({ ...result, method: 'rules', unmeasured: [...new Set(unmeasured)] }, query({ metric }));
+      }
+      const supporting = [...queried.entries()].filter(([metric]) => metric !== analysis.primary).map(([, value]) => value);
+      const gaps = supporting.filter(({ hasTarget, measurement }) => hasTarget && measurement.evaluation === 'insufficient')
+        .flatMap(({ measurement }) => measurement.gaps.map((gap) => progressMetrics[measurement.metric] + ' · ' + gap));
+      const unmet = supporting.some(({ hasTarget, measurement }) => hasTarget && measurement.evaluation === 'unmet');
+      const measurement: ReviewMeasurement = { ...selected.measurement, gaps: [...selected.measurement.gaps, ...gaps],
+        evaluation: gaps.length ? 'insufficient' : unmet && selected.measurement.evaluation === 'met' ? 'unmet' : selected.measurement.evaluation };
+      return saveResult({ ...result, method: 'model', summary: validText(analysis?.summary, 400), unmeasured: [...new Set(unmeasured)],
+        supporting: supporting.map(({ measurement }) => measurement) }, measurement);
+    })();
+    reviewing.set(key, work);
+    try { return await work; }
+    finally { reviewing.delete(key); }
   }
-  function runDue(now = new Date()) {
+  async function runDue(now = new Date(), analyze?: ProgressAnalyzer) {
     for (const { value } of db.prepare('SELECT value FROM action_progress').all()) {
       const item = JSON.parse(String(value)) as ActionProgress;
       const store = deps.getStore(item.storeId);
@@ -216,24 +274,33 @@ export function createProgress(db: DatabaseSync, deps: Dependencies) {
       if (date < version.nextDate) continue;
       const elapsed = dateCount({ start: version.nextDate, end: date }) - 1;
       const latest = shiftDate(version.nextDate, Math.floor(elapsed / item.frequency) * item.frequency);
-      try { review({ id: item.id, storeId: item.storeId, actionId: version.action.id }, now, true, latest); }
+      try { await review({ id: item.id, storeId: item.storeId, actionId: version.action.id }, analyze, now, latest); }
       catch (error) { console.error('Scheduled action review failed', error); }
     }
   }
-  function confirm(body: ProgressIdentity & { note?: string; reviewId: string }) {
+  function confirm(body: ProgressConfirmation) {
     const item = get(body);
     const version = getVersion(item, body.actionId);
     if (version.outcome?.state === 'published' || version.outcome?.state === 'review') return item;
     const action = deps.actionTarget(version.roundId, body.actionId);
-    const review = action.review;
-    if (review?.id !== body.reviewId || review?.evaluation !== 'met' || version.reviews.at(-1)?.review?.id !== review.id) {
-      return fail('请先取得达到目标且数据可比的回看结果。', 409);
-    }
+    if (!action.executedOn || action.status !== 'done') return fail('请先确认执行此版本。', 409);
+    if (item.ended && version.outcome?.state !== 'pending') return fail('这条跟踪已结束。', 409);
     const previous = deps.actionFeedback(version.roundId, action.id);
     const userNote = validText(body.note, 800);
+    const review = action.review;
+    let content: FeedbackContent;
+    if (body.method === 'owner') {
+      content = { kind: 'action', verdict: 'owner-confirmed', note: userNote };
+    } else {
+      if (review?.id !== body.reviewId || review?.evaluation !== 'met' || version.reviews.at(-1)?.review?.id !== review.id) {
+        return fail('请使用达到目标且数据可比的回看结果。', 409);
+      }
+      content = { kind: 'action', verdict: 'met', reviewVersion: review.version, note: userNote };
+    }
     const feedback = deps.saveFeedback({ taskId: item.taskId, roundId: version.roundId, targetId: action.id, expectedVersion: previous?.version ?? 0,
-      requestId: randomUUID(), content: { kind: 'action', verdict: 'met', reviewVersion: review.version, note: userNote } });
-    const pending = { feedbackId: feedback.id, feedbackVersion: feedback.version, state: 'pending' as const, note: userNote };
+      requestId: randomUUID(), content });
+    const pending: NonNullable<ProgressVersion['outcome']> = { feedbackId: feedback.id, feedbackVersion: feedback.version,
+      state: 'pending', note: userNote, method: body.method };
     save(item, { ...version, outcome: pending });
     const seed = deps.draftSeed(feedback.id, feedback.version);
     const draft = deps.generateDraft(seed, 'template');
