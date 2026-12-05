@@ -2,6 +2,7 @@ import { ArrowLeft, ArrowUp, Check, ChevronDown, History, MessageSquareText, Pen
 import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ComposerAttachments, ComposerUpload, submitComposerOnEnter } from './ComposerAttachments';
 import { ClarificationDialog } from './ClarificationDialog';
+import { MarkdownContent } from './AnalysisMessage';
 import { assistantPages, semanticTabs, type AssistantContext, type AssistantSource, type AssistantTarget, type FillCandidate, type FillDraft, type FillReceipt, type FillState, type StoreFill } from './assistantProtocol';
 import { assistantHelp, guideArticle, guideSections, type HelpDestination, type HelpTarget } from './assistantHelp';
 import guideMarkdown from '../docs/小店参谋使用说明.md?raw';
@@ -15,7 +16,6 @@ import './styles/global-assistant.css';
 
 const EntryEditor = lazy(() => import('./SemanticsWorkspace').then(({ EntryEditor }) => ({ default: EntryEditor })));
 const StoreEditor = lazy(() => import('./SemanticsWorkspace').then(({ StoreEditor }) => ({ default: StoreEditor })));
-const MarkdownContent = lazy(() => import('./AnalysisMessage').then(({ MarkdownContent }) => ({ default: MarkdownContent })));
 import { assistantStorageKey as storageKey } from './storeStorage';
 const scopeNames: Record<DataScope, string> = { business: '经营数据', demo: '演示数据' };
 const groups = [
@@ -574,7 +574,7 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
         </details>
         <div className="assistant-messages" role="log" aria-label="全局助手消息">
           {session.messages.map((item) => <div key={item.id} className="assistant-message" data-author={item.author}>
-            {item.text && <p>{item.text}</p>}
+            {item.text && (item.author === 'assistant' ? <MarkdownContent text={item.text} /> : <p>{item.text}</p>)}
             {item.files?.length ? <small>附件 {item.files.join('、')}</small> : null}
             {item.periods && <p className="assistant-muted">本期 {formatRange(item.periods.current, true)}<br />对比期 {formatRange(item.periods.previous, true)}</p>}
             {item.suggested && <p>可以告诉我想完成哪一步，或选择下面的功能。</p>}
@@ -586,12 +586,12 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
               const article = item.fallback ? guideArticle(id, guide) : undefined;
               const navigation = entry.navigation;
               return <section className="assistant-help-entry" key={id}>
-                {article && <><h3>{article.title}</h3><Suspense fallback={null}><MarkdownContent text={article.content} /></Suspense></>}
+                {article && <><h3>{article.title}</h3><MarkdownContent text={article.content} /></>}
                 {navigation && <button className="text-button assistant-link" type="button" onClick={() => go(navigation[0])}>{navigation[1]}</button>}
               </section>;
             })}
           </div>)}
-          {streaming && <div className="assistant-message"><p>{streaming}</p></div>}
+          {streaming && <div className="assistant-message" data-author="assistant" aria-live="off"><MarkdownContent text={streaming} /></div>}
         </div>
         <div ref={tail} />
         {session.question && <div className="assistant-question">

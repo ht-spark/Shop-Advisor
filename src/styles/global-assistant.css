@@ -130,8 +130,20 @@
   margin-top: var(--space-md);
   padding-top: var(--space-sm);
 }
-.assistant-messages { display: grid; gap: var(--space-sm); margin-top: var(--space-sm); }
-.assistant-message p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.assistant-messages { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-md); margin-top: var(--space-sm); }
+.assistant-message { min-width: 0; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.assistant-message > p { margin: 0; white-space: pre-wrap; }
+.assistant-message .message-markdown { width: 100%; min-width: 0; line-height: 1.7; }
+.assistant-message .message-markdown > * + * { margin-block-start: var(--space-sm); }
+.assistant-message .message-markdown :is(h3, h4, h5, h6) { color: var(--color-ink); line-height: 1.4; }
+.assistant-message .message-markdown h3 { font-size: var(--text-md); }
+.assistant-message .message-markdown :is(h4, h5, h6) { font-size: var(--text-sm); }
+.assistant-message .message-markdown > :is(h3, h4, h5, h6):not(:first-child) { margin-block-start: var(--space-md); }
+.assistant-message .message-markdown :is(h3, h4, h5, h6) + * { margin-block-start: var(--space-6); }
+.assistant-message .message-markdown :is(ul, ol) { padding-inline-start: 1.55em; }
+.assistant-message .message-markdown li + li { margin-block-start: var(--space-xs); }
+.assistant-message .message-markdown li::marker { font-variant-numeric: tabular-nums; }
+.assistant-message .message-markdown li > :is(ol, ul) { margin-block-start: var(--space-2xs); }
 .assistant-message[data-author='user'] { justify-self: end; max-width: 94%; padding: var(--space-xs) var(--space-sm); border-radius: var(--radius-card); background: var(--color-paper-2); }
 .assistant-message small, .assistant-receipt small { color: var(--color-muted); }
 .assistant-message .assistant-muted { margin-block: var(--space-xs); }
