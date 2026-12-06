@@ -49,4 +49,8 @@ npm run dev
 
 打开 [http://127.0.0.1:4178/](http://127.0.0.1:4178/)。
 
+在 Mac 上运行 `npm run desktop:build:release`，可在 `release/` 生成 macOS 和 Windows 的空白版 ZIP。解压后打开「小店参谋.app」或「ShopAdvisor.exe」。
+
+桌面版从 0.1.1 开始使用独立的「小店参谋（桌面版）」本机数据目录，首次启动时店铺和订单均为空。此后新建店铺和导入订单会保存在这个目录中。
+
 </details>

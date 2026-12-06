@@ -56,7 +56,7 @@ export function guideArticle(id: HelpTarget, sections: ReadonlyMap<string, strin
 
 export function searchAssistantHelp(query: string, page: AssistantPage, sections: ReadonlyMap<string, string>, usePageFallback = true) {
   const text = normalizeTerm(query).replace(/[?!？。！]+$/u, '');
-  const related = topics.map((topic) => ({ topic, score: normalizeTerm(topic.title) === text ? 1000 : Math.max(0, ...topic.terms.map((term) => {
+  const related = topics.filter((topic) => sections.has(topic.section)).map((topic) => ({ topic, score: normalizeTerm(topic.title) === text ? 1000 : Math.max(0, ...topic.terms.map((term) => {
     const word = normalizeTerm(term);
     return text.includes(word) ? word.length : 0;
   })) })).filter(({ score }) => score > 0)

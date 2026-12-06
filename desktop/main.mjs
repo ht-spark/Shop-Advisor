@@ -20,7 +20,7 @@ const types = {
 const contentPolicy = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 
 if (clean) {
-  const profile = join(app.getPath('appData'), '小店参谋（空白版）');
+  const profile = app.commandLine.getSwitchValue('user-data-dir') || join(app.getPath('appData'), '小店参谋（桌面版）');
   mkdirSync(profile, { recursive: true, mode: 0o700 });
   app.setPath('userData', profile);
   app.setPath('sessionData', profile);
@@ -108,7 +108,7 @@ function startupError(error) {
 
 function setMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { role: 'appMenu' },
+    ...(process.platform === 'darwin' ? [{ role: 'appMenu' }] : [{ role: 'fileMenu' }]),
     { role: 'editMenu' },
     { role: 'viewMenu' },
     ...(!clean ? [{ label: '演示场景', submenu: Object.entries({ orders: '订单量下滑', ticket: '客单价下滑', channel: '门店渠道下滑', missing: '明细数据不足', failure: '查询失败与重试' }).map(([scene, label]) => ({
@@ -138,4 +138,8 @@ app.whenReady().then(async () => {
 app.on('will-quit', () => {
   piServer.close();
   piServer.closeAllConnections();
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
 });

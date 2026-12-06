@@ -1,6 +1,6 @@
 {
   "name": "shop-advisor-demo",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "desktop:build": "npm run build && node desktop/package.mjs",
     "desktop:build:clean": "tsc --noEmit && vite build --mode clean --outDir dist-clean && node desktop/package.mjs --clean",
+    "desktop:build:release": "tsc --noEmit && vite build --mode clean --outDir dist-clean && node desktop/package.mjs --clean --target=darwin-arm64 --target=darwin-x64 --target=win32-x64 --target=win32-arm64",
     "test:semantics": "node tests/run-semantics.mjs"
   },
   "dependencies": {
