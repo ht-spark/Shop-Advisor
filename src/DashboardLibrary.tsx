@@ -60,7 +60,8 @@ export function DashboardLibrary({ workspaceId = 'workspace', titleId = 'page-ti
       {entries.map((board) => {
         const preset = board.id === defaultBoard;
         const source = imports.find(({ id }) => id === board.datasetId)?.source;
-        const filename = source?.kind === 'import' ? source.filename : undefined;
+        const filename = board.plan?.data ? [...new Set(board.plan.data.map(({ file }) => file))].join('、')
+          : source?.kind === 'import' ? source.filename : undefined;
         return <li key={board.id} className="panel board-library-card">
           <div className="board-card-heading">
             <LayoutDashboard size={18} aria-hidden="true" />
@@ -68,7 +69,7 @@ export function DashboardLibrary({ workspaceId = 'workspace', titleId = 'page-ti
             {active === board.id && <span className="board-card-status">当前展示</span>}
           </div>
           <div className="board-card-details">
-            <p className="board-card-source"><FileSpreadsheet size={15} aria-hidden="true" /><span>{filename ?? (board.datasetId ? '找不到已绑定的订单文件' : store.scope === 'demo' ? '演示数据' : '暂无订单')}</span></p>
+            <p className="board-card-source"><FileSpreadsheet size={15} aria-hidden="true" /><span>{filename ?? (board.datasetId ? '找不到已绑定的订单文件' : store.scope === 'demo' ? '演示数据' : preset ? '暂无订单' : '暂无数据')}</span></p>
             {!preset && !board.plan && <p className="board-card-status">待配置图表</p>}
           </div>
           <div className="board-card-actions">

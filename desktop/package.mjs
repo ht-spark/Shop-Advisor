@@ -53,9 +53,9 @@ try {
     symlink(join(root, 'node_modules'), join(source, 'node_modules'), 'dir'),
     cp(frontend, join(source, 'dist'), { recursive: true }),
     copyFile(join(root, 'docs', '小店参谋使用说明.md'), join(source, 'docs', '小店参谋使用说明.md')),
-    copyFile(join(root, 'nativeModelExtension.mjs'), join(desktop, 'nativeModelExtension.mjs')),
+    copyFile(join(root, 'server', 'nativeModelExtension.mjs'), join(desktop, 'nativeModelExtension.mjs')),
     build({
-      entryPoints: { main: join(root, 'desktop', 'main.mjs'), 'pi-handler': join(root, 'piServer.ts') },
+      entryPoints: { main: join(root, 'desktop', 'main.mjs'), 'pi-handler': join(root, 'server', 'piServer.ts') },
       outdir: desktop,
       outExtension: { '.js': '.mjs' },
       bundle: true,

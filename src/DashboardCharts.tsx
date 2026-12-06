@@ -4,6 +4,7 @@ import { formatDate, formatMetric, metrics, type Metric, type Summary } from './
 const TrendPlot = lazy(() => import('./TrendChart').then(({ TrendChart }) => ({ default: TrendChart })));
 const ComparisonPlot = lazy(() => import('./TrendChart').then(({ BreakdownChart }) => ({ default: BreakdownChart })));
 const ChannelPlot = lazy(() => import('./TrendChart').then(({ ChannelTrendPlot }) => ({ default: ChannelTrendPlot })));
+const DataPlot = lazy(() => import('./TrendChart').then(({ DataPlot }) => ({ default: DataPlot })));
 
 function ChartPlaceholder({ kind, children }: { kind: string; children: ReactNode }) {
   return <div className={`${kind} chart-placeholder`} role="status">{children}</div>;
@@ -47,6 +48,10 @@ export function TrendChart(props: ComponentProps<typeof TrendPlot>) {
 
 export function BreakdownChart(props: ComponentProps<typeof ComparisonPlot>) {
   return <ChartSlot kind="breakdown-chart"><ComparisonPlot {...props} /></ChartSlot>;
+}
+
+export function DataChart(props: ComponentProps<typeof DataPlot>) {
+  return <ChartSlot kind="trend-chart"><DataPlot {...props} /></ChartSlot>;
 }
 
 export function ChannelTrend({ dates, series, metric, showTable, ...plot }: Omit<ComponentProps<typeof ChannelPlot>, 'label'> & { showTable: boolean }) {

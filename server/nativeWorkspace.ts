@@ -5,7 +5,7 @@ import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { IPty } from 'node-pty';
 import { providerDefinition, type StoredModel } from './piModels';
-import { isThinkingLevel } from './src/modelOptions';
+import { isThinkingLevel } from '../src/modelOptions';
 
 export const nativeUploadLimit = 32 * 1024 * 1024;
 export type NativeEvent = { type: 'ready'; id: string } | { type: 'output'; data: string } | { type: 'exit'; code: number };

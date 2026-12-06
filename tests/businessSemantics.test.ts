@@ -8,16 +8,16 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { stripVTControlCharacters } from 'node:util';
-import { createSemantics, SemanticError } from '../businessSemantics';
-import { createPiHandler } from '../piServer';
+import { createSemantics, SemanticError } from '../server/businessSemantics';
+import { createPiHandler } from '../server/piServer';
 import type { ExperienceOperation, FeedbackContent, ReviewInput } from '../src/evolution';
-import type { NativeEvent } from '../nativeWorkspace';
+import type { NativeEvent } from '../server/nativeWorkspace';
 import { analyze, demoDataset, demoReviewDataset, describeInsight, type Report } from '../src/demo';
 import { taskBelongsToStore, type AnalysisTask } from '../src/analysisTasks';
 import { allFilters, datasetOptions, isComparable, makeContext, queryBreakdown, queryMetrics, type Dataset } from '../src/orders';
 import { emptyStoreDataset, experienceStatus, matchingMetrics, normalizationVersion, profileRules, type EntryInput, type SemanticEntry, type SemanticSnapshot } from '../src/semantics';
 import { readDashboardAttachment, type DashboardAttachment, type DashboardEvent, type PiEvent } from '../src/piApi';
-import { defaultPlan, normalizePlanChannels, parseDashboardPlan, validatePlanOptions, type DashboardPlan } from '../src/dashboardPlan';
+import { dataFormatCommand, defaultPlan, formatDataValue, normalizePlanChannels, parseDashboardPlan, validatePlanOptions, type DashboardPlan } from '../src/dashboardPlan';
 import { boardLibraryKey, defaultBoard, linkBoardDataset, readBoardLibrary, storeBoards } from '../src/boardLibrary';
 import { assistantHelp, guideArticle, guideSections } from '../src/assistantHelp';
 
@@ -1121,8 +1121,76 @@ test('原生工作区启动官方界面，调用模型和内置文件工具并�
   assert.ok(journal?.includes('Native attachment content'));
 });
 
-test('智能看板逐阶段生成，使用草稿继续调整并拦截缺少维度的方案', async (t) => {
+test('智能看板用没有订单字段的 CSV 和 XLSX 生成图表，并可复用已保存的数据', async (t) => {
   const root = await testDirectory(t);
+  let source: { workbookId: string; sheet: string; headerRow: number };
+  const model = await listen(createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const body = Buffer.concat(chunks).toString();
+    const view = { kind: 'bar', title: '各原料现存量', width: 'full' };
+    return mockReply(response, { name: 'draft_data_dashboard', args: { title: '库存看板', summary: '按原料统计库存。', widgets: [
+      body.includes('改成明细表') ? { ...view, kind: 'table', existing: 0 }
+        : { ...view, source: { ...source, groupColumn: 'A', valueColumns: ['B'], operation: 'sum' } },
+    ] } });
+  }), t);
+  const handler = createPiHandler(undefined, root);
+  const host = await listen(createServer((req, res) => { void handler(req, res, () => res.writeHead(404).end()); }), t);
+  const headers = { 'Content-Type': 'application/json', 'X-Shop-Client': randomUUID() };
+  const post = (action: string, body: object) => fetch(host + '/api/pi/' + action, { method: 'POST', headers, body: JSON.stringify(body) });
+  const { models } = await (await post('save-model', { endpoint: model, model: 'test-local', protocol: 'openai-completions' })).json();
+  const modelId = models.find((item: { endpoint: string }) => item.endpoint === model).id;
+  const dataset = emptyStoreDataset(undefined);
+  const context = makeContext(dataset, 7, 'revenue');
+  const options = { ...datasetOptions(dataset, context), slotLabels: {} };
+  const catalog = { current: options, 7: options, 14: options, range: dataset.range };
+  async function generate(prompt: string, attachments: DashboardAttachment[], draft?: DashboardPlan) {
+    const response = await post('dashboard', { id: randomUUID(), modelId, prompt, attachments, draft, context, catalog,
+      history: [], preset: defaultPlan('revenue', 'day'), useWorkbookData: true });
+    assert.ok(response.ok);
+    const event = JSON.parse((await response.text()).trim().split('\n').at(-1)!) as DashboardEvent;
+    assert.ok(event.type === 'done' && event.plan?.data, JSON.stringify(event));
+    return event.plan;
+  }
+  const rows = [['原料', '现存量'], ['咖啡豆', 12], ['糖浆', 5], ['咖啡豆', 8]];
+  const { utils, write } = await import('xlsx');
+  const workbook = utils.book_new();
+  utils.book_append_sheet(workbook, utils.aoa_to_sheet(rows), '原料库存');
+  for (const { path, file, sheet, bytes } of [
+    { path: 'csv&dashboard=1', file: '原料库存.csv', sheet: 'Sheet1', bytes: rows.map((row) => row.join(',')).join('\n') },
+    { path: 'xlsx', file: '原料库存.xlsx', sheet: '原料库存', bytes: write(workbook, { type: 'buffer', bookType: 'xlsx' }) },
+  ]) {
+    const upload = await fetch(host + '/api/pi/attachment?format=' + path, { method: 'POST', headers: { ...headers, 'Content-Type': 'application/octet-stream' }, body: bytes });
+    assert.ok(upload.ok);
+    const { workbookId } = await upload.json();
+    source = { workbookId, sheet, headerRow: 1 };
+    const plan = await generate('生成库存看板', [{ name: file, workbookId }]);
+    assert.deepEqual(plan.data?.[0], { kind: 'bar', title: '各原料现存量', width: 'full', file, sheet,
+      columns: ['原料', '现存量'], rows: [['咖啡豆', 20], ['糖浆', 5]], totalRows: 2 });
+    const restored = parseDashboardPlan(JSON.parse(JSON.stringify({ ...plan, numberFormat: 'integer' })));
+    assert.equal(restored.numberFormat, 'integer');
+    const revised = await generate('改成明细表', [], restored);
+    assert.equal(revised.numberFormat, 'integer');
+    assert.deepEqual(revised.data?.[0], { ...plan.data?.[0], kind: 'table' });
+  }
+});
+
+test('自定义看板可本地切换整数显示，保留原数值精度', () => {
+  assert.equal(dataFormatCommand(' 保留整数。 '), 'integer');
+  assert.equal(dataFormatCommand('请保留 0 位小数'), 'integer');
+  assert.equal(dataFormatCommand('恢复小数'), 'auto');
+  assert.equal(dataFormatCommand('保留整数并添加明细表'), undefined);
+  assert.equal(formatDataValue(46720.00000000001, 'integer'), '46,720');
+  assert.equal(formatDataValue(12.5, 'integer'), '13');
+  assert.equal(formatDataValue(-12.5, 'integer'), '-13');
+  assert.equal(formatDataValue(-0.2, 'integer'), '0');
+  assert.equal(formatDataValue(12.5), '12.5');
+  assert.equal(formatDataValue('00012', 'integer'), '00012');
+});
+
+test('智能看板逐阶段生成，接收图片并拦截缺少维度的方案', async (t) => {
+  const root = await testDirectory(t);
+  const image = { name: '布局截图.png', mimeType: 'image/png', data: 'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAALUlEQVR4nO3OQREAAAjDsOFfNOBin/QqILPJ3wsAAAAAAAAAAAAAAAAAAKAOOKW+P+GPuOSIAAAAAElFTkSuQmCC' };
   let requests = 0;
   let workbookId: string;
   const draft: DashboardPlan = { title: '下午茶看板', theme: 'lake', density: 'compact', days: 7, timeSlot: 'afternoon', widgets: [
@@ -1146,7 +1214,14 @@ test('智能看板逐阶段生成，使用草稿继续调整并拦截缺少维�
       assert.match(messages.find((message: { role: string }) => message.role === 'tool')?.content ?? '', /75/);
     }
     if (requests > 2) assert.match(body, /下午茶看板/);
-    if (requests === 3) assert.match(body, /交接记录.docx.*经营摘要.pdf/);
+    if (requests === 3) {
+      assert.match(body, /交接记录.docx.*经营摘要.pdf.*布局截图.png/);
+      const { messages } = JSON.parse(body);
+      const parts = messages.flatMap((message: { content: unknown }) => Array.isArray(message.content) ? message.content : []);
+      assert.ok(parts.some((part: { type: string; image_url?: { url?: string } }) => part.type === 'image_url'
+        && /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+=*$/.test(part.image_url?.url ?? '')),
+        JSON.stringify(parts.map((part: { type: string }) => part.type)));
+    }
     if (requests === 4) assert.match(body, /缺少完整的渠道数据/);
     assert.doesNotMatch(body, /revenueCents/);
     response.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -1156,7 +1231,7 @@ test('智能看板逐阶段生成，使用草稿继续调整并拦截缺少维�
   const host = await listen(createServer((req, res) => { void handler(req, res, () => res.writeHead(404).end()); }), t);
   const headers = { 'Content-Type': 'application/json', 'X-Shop-Client': randomUUID() };
   const post = (action: string, body: object) => fetch(`${host}/api/pi/${action}`, { method: 'POST', headers, body: JSON.stringify(body) });
-  const config = await post('save-model', { endpoint: model, model: 'test-local', protocol: 'openai-completions' });
+  const config = await post('save-model', { endpoint: model, model: 'test-local', protocol: 'openai-completions', vision: true });
   const { models } = await config.json();
   const modelId = models.find((item: { endpoint: string }) => item.endpoint === model).id;
   const { utils, write } = await import('xlsx');
@@ -1191,7 +1266,7 @@ test('智能看板逐阶段生成，使用草稿继续调整并拦截缺少维�
   assert.ok(created.some((event) => event.type === 'progress' && event.stage === 'reading'));
   assert.deepEqual(created.at(-1), { type: 'done', plan: draft, summary: '已添加营业额和订单趋势。' });
   const revised = await generate('把趋势图换成客单价', [
-    { name: '交接记录.docx', text: '先看工作日。' }, { name: '经营摘要.pdf', text: '关注平均每单金额。' },
+    { name: '交接记录.docx', text: '先看工作日。' }, { name: '经营摘要.pdf', text: '关注平均每单金额。' }, image,
   ], draft);
   assert.equal(revised.filter((event) => event.type === 'progress' && event.stage === 'validating').length, 2);
   const done = revised.at(-1);

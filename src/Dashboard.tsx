@@ -8,6 +8,7 @@ import { TrendChart, TrendTable } from './DashboardCharts';
 import { DateControls } from './WorkspaceControls';
 import { DashboardDesigner } from './DashboardDesigner';
 import { GeneratedDashboard } from './GeneratedDashboard';
+import { DataDashboard } from './DataDashboard';
 import { defaultPlan, planContext, planPeriod, validatePlanOptions, type DashboardPlan } from './dashboardPlan';
 import { OptionPicker } from './OptionPicker';
 import type { ComposerModels } from './ComposerModels';
@@ -39,7 +40,6 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
   const [showTable, setShowTable] = useState(false);
   const [mode, setMode] = useState<'view' | 'library' | 'editor'>('view');
   const [editorId, setEditorId] = useState<string>();
-  const [hasUnsavedEdits, setHasUnsavedEdits] = useState(false);
   const manageTrigger = useRef<HTMLButtonElement>(null);
   const importButton = useRef<HTMLButtonElement>(null);
   const focusImport = useRef(false);
@@ -61,7 +61,6 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
   const scale = series ? Math.max(series.current, series.previous, 1) : 1;
 
   function closeDesigner() {
-    setHasUnsavedEdits(false);
     setMode('library');
   }
 
@@ -71,7 +70,8 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
     setMode(help.target === 'period' || help.target === 'overview' || !store || (help.target === 'import' && !canImport)
       ? 'view' : help.target === 'import' ? 'editor' : 'library');
     if (help.target === 'import') {
-      setEditorId(activeId);
+      if (canImport && activeId !== defaultBoard) onSelect(defaultBoard);
+      setEditorId(defaultBoard);
       focusImport.current = canImport;
     }
     requestAnimationFrame(() => {
@@ -82,7 +82,7 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
       target.focus({ preventScroll: true });
       target.scrollIntoView({ block: 'nearest' });
     });
-  }, [active, help, store, canImport, activeId]);
+  }, [active, help, store, canImport, activeId, onSelect]);
 
   function openEditor(id: string, forImport = false) {
     focusImport.current = forImport;
@@ -100,6 +100,11 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
   function savePlan(plan: DashboardPlan) {
     if (!activeBoard || !editing) return '找不到要保存的看板。';
     try {
+      if (plan.data) {
+        onSave(editing.id, { ...plan, title: editing.name });
+        closeDesigner();
+        return;
+      }
       const nextPeriod = planPeriod(plan, period);
       if (plan.dates && (plan.dates.start < dataset.range.start || plan.dates.end > dataset.range.end)) throw new Error('所选日期超出当前订单范围。');
       const next = planContext(plan, dataset, context, rulesFor(nextPeriod));
@@ -148,7 +153,7 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
 
   if (store && editing) {
     return <main id={workspaceId} className="workspace dashboard-workspace">
-      {editing.id === defaultBoard || missingDataset ? <section className="board-designer" aria-labelledby={titleId}>
+      {editing.id === defaultBoard ? <section className="board-designer" aria-labelledby={titleId}>
         <header className="analysis-header board-designer-header">
           <div className="board-editor-source">
             <h1 id={titleId} ref={headingRef} tabIndex={-1}>{editing.name}</h1>
@@ -164,10 +169,7 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
         {!canImport && <p className="form-caption">导入经营订单前，请在经营概览中选择经营门店，或通过顶栏「店铺管理」新增店铺。</p>}
       </section> : <DashboardDesigner key={`${dataset.id}:${editing.id}`} draftKey={boardDraftKey(store.id, editing.id, dataset.id)}
         titleId={titleId} boardName={editing.name} dataset={dataset} context={context} rulesFor={rulesFor}
-        preset={preset} initial={editing.plan} composerModels={composerModels} onSave={savePlan} onUnsavedChange={setHasUnsavedEdits}
-        importButton={importButton} onImport={canImport ? (trigger) => {
-          if (!hasUnsavedEdits || window.confirm('更换订单文件后会打开新数据对应的草稿。要继续吗？')) onImport(editing.id, trigger);
-        } : undefined}
+        preset={preset} initial={editing.plan} composerModels={composerModels} onSave={savePlan} importButton={importButton}
         close={closeDesigner} />}
     </main>;
   }
@@ -197,16 +199,19 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
           <button ref={manageTrigger} className="button button-outline" type="button" onClick={() => setMode('library')}>
             <Settings2 size={16} aria-hidden="true" />智能看板</button>
         </div>
-        {!missingDataset && !noOrders && <DateControls dataset={dataset} context={context} period={period} pickPeriod={pickPeriod} />}
+        {!activeBoard?.plan?.data && !missingDataset && !noOrders && <DateControls dataset={dataset} context={context} period={period} pickPeriod={pickPeriod} />}
       </div>
-      {missingDataset || noOrders ? cleanEdition && !activeBoard ? emptyPreset() : <section className="panel dashboard-empty" aria-labelledby="dashboard-empty-title">
+      {activeBoard?.plan?.data ? <DataDashboard plan={activeBoard.plan} widgets={activeBoard.plan.data} />
+        : (missingDataset || noOrders) && !activeBoard ? cleanEdition ? emptyPreset() : <section className="panel dashboard-empty" aria-labelledby="dashboard-empty-title">
         <h2 id="dashboard-empty-title">{missingDataset ? '订单文件不可用' : '这张看板暂无订单'}</h2>
         <p>{missingDataset && storageError ? '暂时无法读取本机订单。' : canImport ? '导入本店的 CSV 或 Excel 订单，即可查看营业额、订单量和客单价。' : '请选择经营门店查看订单。'}</p>
         {canImport && <button type="button" className="button button-primary" onClick={() => openEditor(activeId, true)}>
           前往看板编辑 <ArrowRight size={15} aria-hidden="true" />
         </button>}
-      </section> :
-        activeBoard && !activeBoard.plan ? <p role="status">这张看板还没有图表，可在智能看板中编辑。</p> : <>
+      </section> : activeBoard && (missingDataset || noOrders || !activeBoard.plan) ? <section className="panel dashboard-empty">
+        <h2>{activeBoard.name}</h2><p>进入编辑页导入数据并生成看板。</p>
+        <button type="button" className="button button-primary" onClick={() => openEditor(activeId, true)}>前往看板编辑 <ArrowRight size={15} aria-hidden="true" /></button>
+      </section> : <>
       {(filters.channel || filters.timeSlot || missing) && <div className="scope-strip" aria-label="当前统计条件">
         {filters.channel && <span className="scope-filter">{filters.channel}</span>}
         {filters.timeSlot && <span className="scope-filter">{slotLabel(filters.timeSlot, context.rules)}</span>}

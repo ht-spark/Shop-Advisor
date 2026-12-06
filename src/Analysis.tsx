@@ -16,7 +16,7 @@ import { AnalysisProcess, showTrace, ToolTrace } from './AnalysisProcess';
 import { ComposerSkills } from './ComposerSkills';
 import { ComposerModels } from './ComposerModels';
 import { OptionPicker } from './OptionPicker';
-import { ComposerAttachments, ComposerUpload, submitComposerOnEnter } from './ComposerAttachments';
+import { ComposerAttachments, ComposerUpload, pasteComposerImages, submitComposerOnEnter } from './ComposerAttachments';
 import { ClarificationDialog } from './ClarificationDialog';
 import type { ThinkingLevel } from './modelOptions';
 import { actionFor, actionStatuses, type ActionStatus, type Call } from './demo';
@@ -438,8 +438,10 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
     if (!task) window.requestAnimationFrame(() => questionField.current?.focus({ preventScroll: true }));
   }
 
+  const attachmentsDisabled = !ready || pending || reading || Boolean(question);
+
   async function addFiles(files: File[]) {
-    if (!files.length) return;
+    if (attachmentsDisabled || !files.length) return;
     if (files.length + attachments.length > 3) { setAttachmentError('每条消息最多添加 3 个附件。'); return; }
     setReading(true);
     setAttachmentError('');
@@ -456,14 +458,15 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
         <button type="button" className="text-button" onClick={() => setTrackedFollowUp(undefined)}>退出追问</button></div>}
       <label htmlFor="shop-question" className="visually-hidden">经营问题</label>
       <textarea id="shop-question" name="question" rows={3} placeholder={task ? '继续这个分析…' : '例如：这周营业额怎么降了？'} value={input} maxLength={1500} disabled={Boolean(question)}
-        onChange={(event) => setInput(event.target.value)} onKeyDown={submitComposerOnEnter} autoComplete="off" ref={questionField} />
+        onChange={(event) => setInput(event.target.value)} onKeyDown={submitComposerOnEnter}
+        onPaste={(event) => pasteComposerImages(event, addFiles, attachmentsDisabled)} autoComplete="off" ref={questionField} />
       <div className="composer-controls">
-        <ComposerAttachments files={attachments} onRemove={(index) => setAttachments((current) => current.filter((_, i) => i !== index))} />
+        <ComposerAttachments files={attachments} disabled={reading} onRemove={(index) => setAttachments((current) => current.filter((_, i) => i !== index))} />
         {reading && <p className="form-caption" role="status">正在读取附件…</p>}
         {attachmentError && <p className="form-error" role="alert">{attachmentError}</p>}
         <div className="composer-footer">
           <div className="composer-tools">
-            <ComposerUpload accept={attachmentAccept} disabled={!ready || pending || reading || Boolean(question)} onFiles={addFiles} />
+            <ComposerUpload accept={attachmentAccept} disabled={attachmentsDisabled} onFiles={addFiles} />
             <ComposerSkills skills={skills} selected={selectedSkill} onSelect={setSkill} updatePi={updatePi}
               disabled={Object.values(flow.activities).some((activity) => activity.engine === 'pi')} modelEnabled={Boolean(flow.model)} />
             <OptionPicker variant="store" label="分析门店" icon={<Store size={15} aria-hidden="true" />} value={storeId ?? ''}

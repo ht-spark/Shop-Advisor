@@ -2,15 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { analyze, demoDataset, selectDimension, type Confirmation } from './src/demo';
+import { analyze, demoDataset, selectDimension, type Confirmation } from '../src/demo';
 import { createMemoryFiles, extractExplicitMemory, isStoreMemory, memorySchema, preferenceEvidence, sameMemoryScope, type MemoryBatch, type MemoryCandidate, type MemoryInput } from './businessMemory';
 import { actionHistorySchema, createEvolution, evolutionSchema, progressSchema } from './businessEvolution';
-import type { ActionRecord, ExperienceDraft, Feedback, RecallCandidate } from './src/evolution';
-import { fillKinds, type AssistantSource, type AssistantTarget, type FillCandidate, type FillConfirm, type FillDraft, type FillEdit, type FillIdentity, type FillInput, type FillProposal, type FillReceipt, type FillState, type StoreFill, type StoreFillEdit, type StoreFillProposal } from './src/assistantProtocol';
-import { datasetOptions, dateCount, isComparable, isDate, metricKeys, metricVersion, percentChange, queryMetrics, sceneKeys, shiftDate, slotBounds, type Context, type Dataset, type Summary, type TimeSlot } from './src/orders';
-import { dayApplies, emptyStoreDatasetId, isEmptyStoreDataset, entryKinds, entryStatuses, experienceKinds, experienceStatus, isConversationPreference, matchingMetricDefinitions, matchingMetrics, memoryKinds, memoryMatches, minuteOf, normalizationVersion, normalizeTerm, profileKinds, profileRules, type AnalysisStores, type DatasetBinding, type DataScope, type EntryInput, type EntrySource, type MemoryOverview, type SemanticEntry, type SemanticSnapshot, type SemanticStore, type SemanticWorkspace } from './src/semantics';
-import { cleanEdition } from './src/buildEdition';
-import type { StoreDeletion } from './src/semantics';
+import type { ActionRecord, ExperienceDraft, Feedback, RecallCandidate } from '../src/evolution';
+import { fillKinds, type AssistantSource, type AssistantTarget, type FillCandidate, type FillConfirm, type FillDraft, type FillEdit, type FillIdentity, type FillInput, type FillProposal, type FillReceipt, type FillState, type StoreFill, type StoreFillEdit, type StoreFillProposal } from '../src/assistantProtocol';
+import { datasetOptions, dateCount, isComparable, isDate, metricKeys, metricVersion, percentChange, queryMetrics, sceneKeys, shiftDate, slotBounds, type Context, type Dataset, type Summary, type TimeSlot } from '../src/orders';
+import { dayApplies, emptyStoreDatasetId, isEmptyStoreDataset, entryKinds, entryStatuses, experienceKinds, experienceStatus, isConversationPreference, matchingMetricDefinitions, matchingMetrics, memoryKinds, memoryMatches, minuteOf, normalizationVersion, normalizeTerm, profileKinds, profileRules, type AnalysisStores, type DatasetBinding, type DataScope, type EntryInput, type EntrySource, type MemoryOverview, type SemanticEntry, type SemanticSnapshot, type SemanticStore, type SemanticWorkspace } from '../src/semantics';
+import { cleanEdition } from '../src/buildEdition';
+import type { StoreDeletion } from '../src/semantics';
 
 export class SemanticError extends Error {
   constructor(message: string, readonly status = 400, readonly latest?: SemanticEntry | SemanticStore | Feedback | ExperienceDraft | ActionRecord) { super(message); }

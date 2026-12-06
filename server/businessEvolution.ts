@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { actionDecision, demoDataset, demoReviewDataset, type Call, type Confirmation, type Report } from './src/demo';
-import { datasetOptions, dateCount, datesIn, dimensions, isComparable, isDate, metricKeys, metrics, percentChange, queryBreakdown, queryMetrics, slotBounds, sourceLabel, type Context, type Dataset, type DateRange } from './src/orders';
-import { dayApplies, experienceKinds, experienceStatus, minuteOf, normalizationVersion, normalizeTerm, profileRules, type DatasetBinding, type EntryInput, type SemanticEntry, type SemanticSnapshot, type SemanticStore } from './src/semantics';
-import type { ActionRecord, ActionReview, DraftSave, ExperienceChange, ExperienceDraft, ExperienceUse, Feedback, FeedbackContent, FeedbackRequest, RecallCandidate, ReviewInput, ReviewMeasurement, ReviewPlan, RoundEvolution, RoundRecord } from './src/evolution';
+import { actionDecision, demoDataset, demoReviewDataset, type Call, type Confirmation, type Report } from '../src/demo';
+import { datasetOptions, dateCount, datesIn, dimensions, isComparable, isDate, metricKeys, metrics, percentChange, queryBreakdown, queryMetrics, slotBounds, sourceLabel, type Context, type Dataset, type DateRange } from '../src/orders';
+import { dayApplies, experienceKinds, experienceStatus, minuteOf, normalizationVersion, normalizeTerm, profileRules, type DatasetBinding, type EntryInput, type SemanticEntry, type SemanticSnapshot, type SemanticStore } from '../src/semantics';
+import type { ActionRecord, ActionReview, DraftSave, ExperienceChange, ExperienceDraft, ExperienceUse, Feedback, FeedbackContent, FeedbackRequest, RecallCandidate, ReviewInput, ReviewMeasurement, ReviewPlan, RoundEvolution, RoundRecord } from '../src/evolution';
 import { createProgress, progressSchema } from './businessProgress';
 import { SemanticError } from './businessSemantics';
 

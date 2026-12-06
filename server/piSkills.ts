@@ -4,7 +4,7 @@ import { crc32 } from 'node:zlib';
 import { createReadToolDefinition, defineTool, detectSupportedImageMimeTypeFromFile, loadSkillsFromDir, parseFrontmatter } from '@earendil-works/pi-coding-agent';
 import type { Skill } from '@earendil-works/pi-coding-agent';
 import { fromBufferPromise, type Entry, type ZipFile } from 'yauzl';
-import { skillArchiveLimits } from './src/skillPackage';
+import { skillArchiveLimits } from '../src/skillPackage';
 
 const validName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 function validPath(path: string) {

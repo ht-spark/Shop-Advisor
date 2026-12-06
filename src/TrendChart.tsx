@@ -4,7 +4,7 @@ import { BarChart, LineChart, type BarSeriesOption, type LineSeriesOption } from
 import { GridComponent, TooltipComponent, type GridComponentOption, type TooltipComponentOption } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import { formatDate, formatMetric, metrics, type DetailRow, type Metric, type Summary } from './orders';
-import type { BoardTheme } from './dashboardPlan';
+import { formatDataValue, type BoardTheme, type DashboardPlan, type DataWidget } from './dashboardPlan';
 
 use([LineChart, BarChart, GridComponent, TooltipComponent, CanvasRenderer]);
 type ChartOptions = ComposeOption<BarSeriesOption | LineSeriesOption | GridComponentOption | TooltipComponentOption>;
@@ -105,6 +105,27 @@ export function TrendChart({ metric, daily, area = false, theme }: { metric: Met
 type ChannelSeries = { channel: string; values: (number | null)[] };
 
 const channelColors = ['--color-chart-line', '--color-chart-previous', '--color-success', '--color-negative', '--color-focus', '--color-muted'];
+
+export function DataPlot({ widget, theme, numberFormat }: { widget: DataWidget; theme: BoardTheme; numberFormat?: DashboardPlan['numberFormat'] }) {
+  const target = useChart(useCallback((token, scale) => {
+    const style = chartTheme(token, scale);
+    return {
+      ...style.common,
+      tooltip: { ...style.tooltip, valueFormatter: (value) => typeof value === 'number' ? formatDataValue(value, numberFormat) : '—' },
+      color: channelColors.map(token),
+      xAxis: { ...style.xStyle, type: 'category', boundaryGap: widget.kind === 'bar' || widget.rows.length === 1,
+        data: widget.rows.map(([label]) => String(label ?? '—')) },
+      yAxis: { ...style.yStyle, type: 'value', minInterval: numberFormat === 'integer' ? 1 : undefined,
+        axisLabel: { ...style.yStyle.axisLabel, formatter: (value: number) => numberFormat === 'integer' ? formatDataValue(value, numberFormat) : compactNumber.format(value) } },
+      series: widget.columns.slice(1).map((name, index): LineSeriesOption | BarSeriesOption => {
+        const data = widget.rows.map((row) => typeof row[index + 1] === 'number' ? row[index + 1] as number : null);
+        return widget.kind === 'line' ? { name, data, type: 'line', showSymbol: widget.rows.length <= 14 }
+          : { name, data, type: 'bar', barMaxWidth: 36 };
+      }),
+    };
+  }, [widget, numberFormat]), theme);
+  return <div ref={target} className="trend-chart" role="img" aria-label={widget.title} />;
+}
 
 export function ChannelTrendPlot({ dates, series, metric, label, area = false, theme }: {
   dates: string[]; series: ChannelSeries[]; metric: Metric; label: string; area?: boolean; theme?: BoardTheme;

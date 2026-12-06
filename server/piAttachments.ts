@@ -1,5 +1,5 @@
 import { fromBufferPromise } from 'yauzl';
-import { attachmentTextLimit, type DocumentFormat } from './src/attachmentFormats';
+import { attachmentTextLimit, type DocumentFormat } from '../src/attachmentFormats';
 
 const omitted = '\n\n[附件内容已截取。请仅依据已提供的部分，不要将其视为整份文件。]';
 export class AttachmentError extends Error {}

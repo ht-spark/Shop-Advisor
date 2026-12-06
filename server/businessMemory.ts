@@ -2,8 +2,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { isConversationPreference, memoryMatches, normalizeTerm, type EntryInput, type EntrySource, type MemoryReference, type SemanticEntry, type SemanticStore } from './src/semantics';
-import type { Context, Scene } from './src/orders';
+import { isConversationPreference, memoryMatches, normalizeTerm, type EntryInput, type EntrySource, type MemoryReference, type SemanticEntry, type SemanticStore } from '../src/semantics';
+import type { Context, Scene } from '../src/orders';
 
 export const memoryFolders = { fact: 'facts', event: 'events', follow_up: 'follow-ups' } as const;
 export const isStoreMemory = (kind: EntryInput['kind']): kind is keyof typeof memoryFolders => Object.hasOwn(memoryFolders, kind);

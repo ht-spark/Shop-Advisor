@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { createAgentSession, DefaultResourceLoader, defineTool, SessionManager, SettingsManager, type AgentSession, type AgentSessionEvent } from '@earendil-works/pi-coding-agent';
 import { arr, bool, lit, obj, opt, str, union } from '@earendil-works/pi-schema';
-import type { Call } from './src/demo';
-import type { Clarification } from './src/piApi';
-import { intentTool, delegationTool, subtaskTrace } from './src/analysisTrace';
-import { dateCount, isDate, metricKeys, type DateRange, type Metric } from './src/orders';
+import type { Call } from '../src/demo';
+import type { Clarification } from '../src/piApi';
+import { intentTool, delegationTool, subtaskTrace } from '../src/analysisTrace';
+import { dateCount, isDate, metricKeys, type DateRange, type Metric } from '../src/orders';
 
 type ChildOptions = {
   parent: AgentSession;

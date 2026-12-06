@@ -9,7 +9,7 @@ const topics = [
   { id: 'trend', page: 'dashboard', title: '查看经营趋势与分项对比', section: '趋势与分项对比', terms: ['经营趋势', '分项对比', '数据表', '图表', '明细数据', '看经营', '经营概览', '切换指标'], navigation: ['overview', '前往经营概览'] },
   { id: 'calculation', page: 'dashboard', title: '营业额、订单量和客单价怎么算', section: '内置指标口径', terms: ['营业额怎么算', '订单量怎么算', '客单价怎么算', '怎么计算营业额', '怎么计算客单价', '退款', '内置指标', '有效订单'], navigation: ['overview', '前往经营概览'] },
   { id: 'filters', page: 'dashboard', title: '看板筛选', section: '按渠道或时段筛选看板', terms: ['看板筛选', '筛选', '切换时段', '切换渠道', '筛选条件', '只看外卖', '筛选渠道', '筛选时段'], navigation: ['boards', '前往智能看板'] },
-  { id: 'boards', page: 'dashboard', title: '生成经营看板', section: '智能看板', terms: ['生成看板', '设计看板', '新建看板', '智能看板', '新建一个看板', '自定义看板', '看板样式', '编辑副本', '保存看板'], navigation: ['boards', '前往智能看板'] },
+  { id: 'boards', page: 'dashboard', title: '生成经营看板', section: '智能看板', terms: ['生成看板', '设计看板', '新建看板', '智能看板', '新建一个看板', '自定义看板', '看板样式', '编辑副本', '保存看板', '导入数据'], navigation: ['boards', '前往智能看板'] },
   { id: 'analysis', page: 'analysis', title: '开始或接续分析', section: '发起分析、补充信息和继续追问', terms: ['新建分析', '分析任务', '最近记录', '怎么分析', '开始分析', '分析原因', '取消分析', '继续分析', '继续之前的分析', '补充信息', '稍后回答', '停止生成'], navigation: ['analysis', '前往分析与建议'] },
   { id: 'trace', page: 'analysis', title: '查看诊断和查数过程', section: '阅读结论和核对查数', terms: ['查数过程', '分析过程', '看参数', '诊断结果', '查询失败', '重试明细', '工具调用', '查看依据', '返回结果', '子任务', '覆盖不足', '数据不足', '缺数据', '数据缺失', '先核查'], navigation: ['analysis', '前往分析与建议'] },
   { id: 'attachments', page: 'analysis', title: '上传附件与查询商品明细', section: '上传附件与查询商品明细', terms: ['附件', '上传文件', '上传图片', '上传pdf', '扫描版', '商品明细', '上传表格', '上传excel', '工作表', '工作簿', '商品销量', '单品销量', '文件大小'], navigation: ['analysis', '前往分析与建议'] },

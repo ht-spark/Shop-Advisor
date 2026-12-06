@@ -1,6 +1,6 @@
 import { ArrowLeft, ArrowUp, Check, ChevronDown, History, MessageSquareText, Pencil, Plus, Square, Store, X } from 'lucide-react';
 import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { ComposerAttachments, ComposerUpload, submitComposerOnEnter } from './ComposerAttachments';
+import { ComposerAttachments, ComposerUpload, pasteComposerImages, submitComposerOnEnter } from './ComposerAttachments';
 import { ClarificationDialog } from './ClarificationDialog';
 import { MarkdownContent } from './AnalysisMessage';
 import { assistantPages, semanticTabs, type AssistantContext, type AssistantSource, type AssistantTarget, type FillCandidate, type FillDraft, type FillReceipt, type FillState, type StoreFill } from './assistantProtocol';
@@ -382,6 +382,10 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
     const prompt = raw.trim();
     const attachments = chosenMode === 'help' ? [] : files;
     if (busy || controller.current || (!prompt && !attachments.length)) return;
+    if (model && !model.vision && attachments.some((file) => 'data' in file)) {
+      setError('当前模型未启用图片输入，请切换模型或移除图片。');
+      return;
+    }
     const outgoing = { id: crypto.randomUUID(), author: 'user' as const, text: prompt || '请整理这次上传的业务资料。',
       files: attachments.length ? attachments.map(({ name }) => name) : undefined };
     const messageHistory = session.messages;
@@ -619,7 +623,8 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
         <label htmlFor="global-assistant-input" className="visually-hidden">给全局助手发消息</label>
         <textarea id="global-assistant-input" ref={textField} value={input} rows={2} maxLength={2500}
           placeholder="问问功能，或请助手填写门店资料"
-          onChange={(event) => setInput(event.target.value)} onKeyDown={submitComposerOnEnter} />
+          onChange={(event) => setInput(event.target.value)} onKeyDown={submitComposerOnEnter}
+          onPaste={(event) => pasteComposerImages(event, addFiles, busy || !target)} />
         <ComposerAttachments files={files} onRemove={(index) => setFiles((current) => current.filter((_, i) => i !== index))} disabled={busy} />
         <div className="assistant-composer-actions">
           <ComposerUpload accept={attachmentAccept} disabled={busy || !target} onFiles={(files) => void addFiles(files)} />

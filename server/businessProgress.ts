@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { SemanticError } from './businessSemantics';
-import { demoReviewDataset } from './src/demo';
-import { dateCount, datesIn, includesDate, isDate, shiftDate, type Dataset, type DateRange } from './src/orders';
-import { progressMetrics, type ActionProgress, type ProgressConfirmation, type ProgressIdentity, type ProgressMetric, type ProgressReview, type ProgressRevision, type ProgressSettings, type ProgressStart, type ProgressVersion } from './src/actionProgress';
-import type { ActionRecord, DraftSave, ExperienceDraft, Feedback, FeedbackContent, FeedbackRequest, ReviewInput, ReviewMeasurement, RoundRecord } from './src/evolution';
-import type { DatasetBinding, EntryInput, SemanticEntry, SemanticStore } from './src/semantics';
+import { demoReviewDataset } from '../src/demo';
+import { dateCount, datesIn, includesDate, isDate, shiftDate, type Dataset, type DateRange } from '../src/orders';
+import { progressMetrics, type ActionProgress, type ProgressConfirmation, type ProgressIdentity, type ProgressMetric, type ProgressReview, type ProgressRevision, type ProgressSettings, type ProgressStart, type ProgressVersion } from '../src/actionProgress';
+import type { ActionRecord, DraftSave, ExperienceDraft, Feedback, FeedbackContent, FeedbackRequest, ReviewInput, ReviewMeasurement, RoundRecord } from '../src/evolution';
+import type { DatasetBinding, EntryInput, SemanticEntry, SemanticStore } from '../src/semantics';
 
 export const progressSchema = `
   CREATE TABLE IF NOT EXISTS action_progress (id TEXT PRIMARY KEY, store_id TEXT NOT NULL REFERENCES stores(id), value TEXT NOT NULL);

@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
-import type { ModelDraft, SavedModel } from './src/piApi';
-import { generationDefaults, isBailianKimiPro, isThinkingLevel, minimumOutputTokens, supportsThinkingLevel, type GenerationOptions } from './src/modelOptions';
+import type { ModelDraft, SavedModel } from '../src/piApi';
+import { generationDefaults, isBailianKimiPro, isThinkingLevel, minimumOutputTokens, supportsThinkingLevel, type GenerationOptions } from '../src/modelOptions';
 
 export const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const localHosts = ['localhost', '127.0.0.1', '[::1]'];

@@ -1,10 +1,11 @@
 import { ArrowUp, Check, LoaderCircle, Square, Upload, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps, type FormEvent, type Ref } from 'react';
 import { AnalysisMessage } from './AnalysisMessage';
-import { ComposerAttachments, ComposerUpload, submitComposerOnEnter } from './ComposerAttachments';
+import { ComposerAttachments, ComposerUpload, pasteComposerImages, submitComposerOnEnter } from './ComposerAttachments';
 import { ComposerModels } from './ComposerModels';
-import { boardDensities, boardThemes, normalizePlanChannels, parseDashboardPlan, planContext, planPeriod, validatePlanOptions, type BoardDensity, type BoardOptions, type BoardTheme, type DashboardPlan } from './dashboardPlan';
+import { boardDensities, boardThemes, dataFormatCommand, normalizePlanChannels, parseDashboardPlan, planContext, planPeriod, validatePlanOptions, type BoardDensity, type BoardOptions, type BoardTheme, type DashboardPlan } from './dashboardPlan';
 import { GeneratedDashboard } from './GeneratedDashboard';
+import { DataDashboard } from './DataDashboard';
 import { datasetOptions, formatRange, incompleteNotice, makeContext, queryMetrics, slotLabel, type Context, type Dataset, type Period } from './orders';
 import { dashboardAttachmentAccept, readDashboardAttachment, streamDashboard, type DashboardAttachment, type DashboardEvent, type PiHistory } from './piApi';
 import { OptionPicker } from './OptionPicker';
@@ -19,12 +20,10 @@ const progress = {
   validating: '正在核对字段并准备预览…',
 } as const;
 
-export function DashboardDesigner({ titleId = 'board-designer-title', draftKey, boardName, dataset, context, preset, initial, composerModels, rulesFor, close, importButton, onImport, onSave, onUnsavedChange }: {
+export function DashboardDesigner({ titleId = 'board-designer-title', draftKey, boardName, dataset, context, preset, initial, composerModels, rulesFor, close, importButton, onSave }: {
   titleId?: string; draftKey: string; importButton: Ref<HTMLButtonElement>;
   boardName: string; dataset: Dataset; context: Context; preset: DashboardPlan; initial?: DashboardPlan; composerModels: ComponentProps<typeof ComposerModels>;
   rulesFor: (period: Period) => Context['rules']; close: () => void; onSave: (plan: DashboardPlan) => string | undefined;
-  onUnsavedChange: (dirty: boolean) => void;
-  onImport?: (trigger: HTMLElement) => void;
 }) {
   const { model, thinkingLevel } = composerModels;
   const [restored] = useState(() => readBoardDraft(draftKey));
@@ -43,15 +42,21 @@ export function DashboardDesigner({ titleId = 'board-designer-title', draftKey, 
   const lastInput = useRef('');
   const request = useRef<AbortController>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
+  const dataPicker = useRef<HTMLInputElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const frame = useRef<number>(undefined);
-  const hasDraft = Boolean(draft);
+  const hasOrderDraft = Boolean(draft && !draft.data);
+  const formatCommand = draft?.data ? dataFormatCommand(input) : undefined;
+  const dataFiles = attachments.filter((file) => 'workbookId' in file);
+  const savedDataFiles = draft?.data ? [...new Set(draft.data.map(({ file }) => file))] : [];
+  const source = (dataFiles.length ? dataFiles.map(({ name }) => name) : savedDataFiles).join('、')
+    || (dataset.source.kind === 'import' ? dataset.source.filename : dataset.orders.length ? '演示数据' : '暂无数据');
   const { days, dates, channel, timeSlot } = draft ?? {};
   const draftScope = useMemo(() => {
-    if (!hasDraft) return undefined;
+    if (!hasOrderDraft) return undefined;
     const scope = { days, dates, channel, timeSlot };
     return planContext(scope, dataset, context, rulesFor(planPeriod(scope, context.current)));
-  }, [hasDraft, days, dates, channel, timeSlot, dataset, context, rulesFor]);
+  }, [hasOrderDraft, days, dates, channel, timeSlot, dataset, context, rulesFor]);
   const summary = useMemo(() => draftScope && queryMetrics(dataset, draftScope), [dataset, draftScope]);
 
   const savedInput = pending ? lastInput.current : input;
@@ -60,7 +65,6 @@ export function DashboardDesigner({ titleId = 'board-designer-title', draftKey, 
   useLayoutEffect(() => {
     writeBoardDraft(draftKey, dirty ? { input: savedInput, history, plan: changedPlan, attachments } : undefined);
   }, [draftKey, dirty, savedInput, history, changedPlan, attachments]);
-  useLayoutEffect(() => { onUnsavedChange(dirty || reading); }, [dirty, reading, onUnsavedChange]);
 
   useEffect(() => () => {
     request.current?.abort();
@@ -81,7 +85,11 @@ export function DashboardDesigner({ titleId = 'board-designer-title', draftKey, 
 
   async function generate(text: string) {
     if (!model || (!text.trim() && !attachments.length) || request.current || readingRef.current) return;
-    const prompt = text.trim() || '请参考这些附件，生成经营看板。';
+    if (!model.vision && attachments.some((file) => 'data' in file)) {
+      setError('当前模型未启用图片输入，请切换模型或移除图片。');
+      return;
+    }
+    const prompt = text.trim() || (dataFiles.length ? '根据上传数据的字段生成合适的看板。' : '请参考这些附件，生成经营看板。');
     const userText = attachments.length ? `${prompt}\n附件 ${attachments.map(({ name }) => name).join('、')}` : prompt;
     const controller = new AbortController();
     request.current = controller;
@@ -98,7 +106,8 @@ export function DashboardDesigner({ titleId = 'board-designer-title', draftKey, 
     try {
       const catalog = { current: optionsFor(context.current), 7: optionsFor(7), 14: optionsFor(14), range: dataset.range };
       await streamDashboard({ id: crypto.randomUUID(), storeId: context.analysisStoreId, modelId: model.id, thinkingLevel, history: history.slice(-16), prompt,
-        catalog, context: { storeName: context.storeName, current: context.current, filters: context.filters }, preset, draft, attachments },
+        catalog, context: { storeName: context.storeName, current: context.current, filters: context.filters }, preset, draft, attachments,
+        useWorkbookData: Boolean(dataFiles.length) },
       (event) => {
         if (controller.signal.aborted) return;
         if (event.type === 'progress') setStage(event.stage);
@@ -115,7 +124,9 @@ export function DashboardDesigner({ titleId = 'board-designer-title', draftKey, 
         }
       }, controller.signal);
       if (controller.signal.aborted) return;
-      if (nextPlan) {
+      if (nextPlan?.data) {
+        setDraft(nextPlan);
+      } else if (nextPlan) {
         const period = planPeriod(nextPlan, context.current);
         const options = optionsFor(period);
         const normalized = normalizePlanChannels(nextPlan, options);
@@ -155,6 +166,17 @@ export function DashboardDesigner({ titleId = 'board-designer-title', draftKey, 
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (request.current || readingRef.current) return;
+    if (draft?.data && formatCommand) {
+      const integer = formatCommand === 'integer';
+      setDraft({ ...draft, numberFormat: integer ? 'integer' : undefined });
+      setHistory((items) => [...items, { author: 'user', text: input.trim() },
+        { author: 'assistant', text: integer ? '已将看板数值四舍五入显示为整数。' : '已恢复看板数值的原有显示精度。' }]);
+      follow.current = true;
+      setInput('');
+      setError('');
+      return;
+    }
     void generate(input);
   }
 
@@ -176,14 +198,22 @@ export function DashboardDesigner({ titleId = 'board-designer-title', draftKey, 
     else writeBoardDraft(draftKey);
   }
 
-  async function addFiles(files: File[]) {
+  async function addFiles(files: File[], replaceData = false) {
     if (!files.length || readingRef.current || request.current) return;
-    if (files.length + attachments.length > 3) { setAttachmentError('最多添加 3 个参考附件。'); return; }
+    const retained = replaceData ? attachments.filter((file) => !('workbookId' in file)) : attachments;
+    if (files.length + retained.length > 3) { setAttachmentError('最多添加 3 个附件。'); return; }
     readingRef.current = true;
     setReading(true);
     setAttachmentError('');
-    const results = await Promise.allSettled(files.map((file) => readDashboardAttachment(file, context.analysisStoreId)));
-    setAttachments((current) => [...current, ...results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])]);
+    const results = await Promise.allSettled(files.map(async (file) => {
+      if (replaceData && !/\.(csv|xlsx)$/i.test(file.name)) throw new Error('请选择 CSV 或 XLSX 数据文件。');
+      return readDashboardAttachment(file, context.analysisStoreId, true);
+    }));
+    const uploaded = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
+    if (uploaded.length) {
+      setAttachments([...retained, ...uploaded]);
+      composer.current?.focus();
+    }
     setAttachmentError(results.flatMap((result) => result.status === 'rejected' ? [String(result.reason?.message ?? result.reason)] : []).join(' '));
     readingRef.current = false;
     setReading(false);
@@ -192,9 +222,15 @@ export function DashboardDesigner({ titleId = 'board-designer-title', draftKey, 
   return <section className="board-designer" aria-labelledby={titleId}>
     <header className="analysis-header board-designer-header">
       <div className="board-editor-source"><h1 id={titleId} tabIndex={-1}>{boardName}</h1>
-        <p>{context.storeName} · {dataset.source.kind === 'import' ? dataset.source.filename : '演示数据'}{dirty && ' · 草稿保留在当前标签页'}</p></div>
+        <p>{context.storeName} · {source}{dirty && ' · 草稿保留在当前标签页'}</p></div>
       <div className="board-card-actions">
-        {onImport && <button ref={importButton} className="button button-outline" type="button" onClick={(event) => onImport(event.currentTarget)}><Upload size={15} aria-hidden="true" />导入订单</button>}
+        <input ref={dataPicker} type="file" hidden accept=".csv,.xlsx" onChange={(event) => {
+          const files = [...(event.currentTarget.files ?? [])];
+          event.currentTarget.value = '';
+          void addFiles(files, true);
+        }} />
+        <button ref={importButton} className="button button-outline" type="button" disabled={Boolean(stage) || reading}
+          onClick={() => dataPicker.current?.click()}><Upload size={15} aria-hidden="true" />导入数据</button>
         {dirty && <button className="text-button" type="button" disabled={Boolean(stage) || reading} onClick={discard}>丢弃草稿</button>}
         <button className="text-button" type="button" aria-label="返回智能看板" title="返回智能看板" onClick={close}><X size={18} aria-hidden="true" /></button>
       </div>
@@ -220,10 +256,11 @@ export function DashboardDesigner({ titleId = 'board-designer-title', draftKey, 
           <form className="composer" onSubmit={submit}>
           <label htmlFor="board-prompt" className="visually-hidden">描述看板需求</label>
           <textarea id="board-prompt" ref={composer} value={input} maxLength={1500} rows={3} readOnly={Boolean(stage)}
-            placeholder={draft ? '例如，把分项对比改成标签页，换成横向条形图。' : example}
-            onChange={(event) => setInput(event.target.value)} onKeyDown={submitComposerOnEnter} autoComplete="off" />
+            placeholder={dataFiles.length ? '描述想看的指标或图表，也可直接发送，由助手根据表格生成。' : draft?.data ? '例如，把柱状图放在明细表前面。' : draft ? '例如，把分项对比改成标签页，换成横向条形图。' : example}
+            onChange={(event) => setInput(event.target.value)} onKeyDown={submitComposerOnEnter}
+            onPaste={(event) => pasteComposerImages(event, addFiles, Boolean(stage) || reading)} autoComplete="off" />
           <div className="composer-controls">
-            <ComposerAttachments files={attachments} label="看板参考附件" disabled={Boolean(stage) || reading}
+            <ComposerAttachments files={attachments} label="看板附件" disabled={Boolean(stage) || reading}
               onRemove={(index) => { setAttachments((current) => current.filter((_, i) => i !== index)); setAttachmentError(''); }} />
             {reading && <p className="form-caption" role="status">正在读取附件…</p>}
             {attachmentError && <p className="form-error" role="alert">{attachmentError}</p>}
@@ -232,19 +269,20 @@ export function DashboardDesigner({ titleId = 'board-designer-title', draftKey, 
               <div className="composer-submit">
                 <ComposerModels {...composerModels} allowRules={false} />
                 {stage ? <button type="button" className="button button-outline send-question" aria-label="停止生成" onClick={stop}><Square size={13} fill="currentColor" aria-hidden="true" /></button>
-                  : <button type="submit" className="button button-primary send-question" aria-label="发送看板需求" disabled={!model || reading || (!input.trim() && !attachments.length)}><ArrowUp size={19} aria-hidden="true" /></button>}
+                  : <button type="submit" className="button button-primary send-question" aria-label="发送看板需求" disabled={reading || (!formatCommand && (!model || (!input.trim() && !attachments.length)))}><ArrowUp size={19} aria-hidden="true" /></button>}
               </div>
             </div>
           </div>
           </form>
         </div>
       </div>
-      {draft && draftScope && summary && <section className="board-preview" aria-label="看板预览">
+      {draft && <section className="board-preview" aria-label="看板预览">
         <div className="board-preview-heading">
-          <div><h3>{draft.title}</h3><p className="board-preview-scope"><span>预览</span><span>{formatRange(draftScope.current, true)}</span>
-            {draftScope.filters.channel && <span>{draftScope.filters.channel}</span>}
-            {draftScope.filters.timeSlot && <span>{slotLabel(draftScope.filters.timeSlot, draftScope.rules)}</span>}</p></div>
-          <button type="button" className="button button-primary" disabled={Boolean(stage)} onClick={save}>
+          <div><h3>{draft.title}</h3><p className="board-preview-scope"><span>预览</span>
+            {draftScope && <><span>{formatRange(draftScope.current, true)}</span>
+              {draftScope.filters.channel && <span>{draftScope.filters.channel}</span>}
+              {draftScope.filters.timeSlot && <span>{slotLabel(draftScope.filters.timeSlot, draftScope.rules)}</span>}</>}</p></div>
+          <button type="button" className="button button-primary" disabled={Boolean(stage) || reading} onClick={save}>
             <Check size={16} aria-hidden="true" />保存看板
           </button>
         </div>
@@ -255,8 +293,10 @@ export function DashboardDesigner({ titleId = 'board-designer-title', draftKey, 
           <OptionPicker label="版式" value={draft.density ?? 'comfortable'} options={densityOptions} disabled={Boolean(stage)}
             onChange={(density) => { if (density !== (draft.density ?? 'comfortable')) setDraft({ ...draft, density }); }} />
         </div>
-        {incompleteNotice(summary) && <p className="coverage-warning">{incompleteNotice(summary)}</p>}
-        <GeneratedDashboard plan={draft} dataset={dataset} context={draftScope} summary={summary} />
+        {draft.data ? <DataDashboard plan={draft} widgets={draft.data} /> : draftScope && summary && <>
+          {incompleteNotice(summary) && <p className="coverage-warning">{incompleteNotice(summary)}</p>}
+          <GeneratedDashboard plan={draft} dataset={dataset} context={draftScope} summary={summary} />
+        </>}
       </section>}
     </div>
   </section>;

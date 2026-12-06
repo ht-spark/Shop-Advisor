@@ -1,5 +1,5 @@
 import { Paperclip, X } from 'lucide-react';
-import { useRef, type KeyboardEvent } from 'react';
+import { useRef, type ClipboardEvent, type KeyboardEvent } from 'react';
 import type { PiAttachment } from './piApi';
 
 export function submitComposerOnEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
@@ -7,6 +7,22 @@ export function submitComposerOnEnter(event: KeyboardEvent<HTMLTextAreaElement>)
     event.preventDefault();
     event.currentTarget.form?.requestSubmit();
   }
+}
+
+export function pasteComposerImages(event: ClipboardEvent<HTMLTextAreaElement>, onFiles: (files: File[]) => void, disabled = false) {
+  if (disabled) return;
+  const { files, items } = event.clipboardData;
+  const images = Array.from(files).filter((file) => file.type.startsWith('image/'));
+  if (!images.length) {
+    for (const item of Array.from(items)) {
+      if (item.kind !== 'file' || !item.type.startsWith('image/')) continue;
+      const file = item.getAsFile();
+      if (file) images.push(file);
+    }
+  }
+  if (!images.length) return;
+  event.preventDefault();
+  onFiles(images);
 }
 
 export function ComposerUpload({ accept, disabled, onFiles }: {

@@ -21,9 +21,22 @@ export type BoardWidget = {
   chartStyle?: BoardChartStyle;
   width: typeof boardWidths[number];
 };
+export const dataWidgetKinds = ['metric', 'line', 'bar', 'table'] as const;
+export type DataWidget = {
+  kind: typeof dataWidgetKinds[number];
+  title: string;
+  width: typeof boardWidths[number];
+  file: string;
+  sheet: string;
+  columns: string[];
+  rows: (string | number | null)[][];
+  totalRows: number;
+};
 export type DashboardPlan = {
   title: string;
   widgets: BoardWidget[];
+  data?: DataWidget[];
+  numberFormat?: 'integer';
   theme?: BoardTheme;
   density?: BoardDensity;
   days?: 7 | 14;
@@ -54,6 +67,19 @@ export function defaultPlan(metric: Metric, dimension: Dimension): DashboardPlan
 
 const includes = <T extends string>(values: readonly T[], value: unknown): value is T => values.some((item) => item === value);
 const slotKeys = Object.keys(timeSlots) as TimeSlot[];
+const dataNumber = new Intl.NumberFormat('zh-CN', { maximumSignificantDigits: 15 });
+const integerNumber = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 0 });
+
+export function formatDataValue(value: string | number | null, format?: DashboardPlan['numberFormat']) {
+  if (typeof value !== 'number') return value ?? '—';
+  return format === 'integer' ? integerNumber.format(Math.abs(value) < 0.5 ? 0 : value) : dataNumber.format(value);
+}
+
+export function dataFormatCommand(text: string): 'integer' | 'auto' | undefined {
+  const command = text.trim().replace(/[。！!]+$/, '');
+  if (/^(?:请)?(?:保留整数|只显示整数|四舍五入到整数|保留\s*0\s*位小数)$/.test(command)) return 'integer';
+  if (/^(?:请)?(?:恢复小数|恢复原精度)$/.test(command)) return 'auto';
+}
 
 function parseComparisonTabs(tabs: BoardComparisonTab[]) {
   if (!Array.isArray(tabs) || tabs.length < 1 || tabs.length > dimensionKeys.length) {
@@ -72,11 +98,16 @@ function parseComparisonTabs(tabs: BoardComparisonTab[]) {
 
 export function parseDashboardPlan(value: unknown): DashboardPlan {
   if (!value || typeof value !== 'object') throw new Error('没有收到有效的看板配置。');
-  const { title, widgets, theme, density, days, dates, channel, timeSlot } = value as Partial<DashboardPlan>;
+  const { title, widgets, data, theme, density, days, dates, channel, timeSlot, numberFormat } = value as Partial<DashboardPlan>;
   if (typeof title !== 'string' || !title.trim() || title.trim().length > 40) throw new Error('请为看板填写 1 到 40 个字的名称。');
-  if (!Array.isArray(widgets) || widgets.length < 1 || widgets.length > 12) throw new Error('看板可包含 1 到 12 个组件。');
   if (theme !== undefined && !includes(Object.keys(boardThemes), theme)) throw new Error('请选择可用的看板配色。');
   if (density !== undefined && !includes(Object.keys(boardDensities), density)) throw new Error('请选择可用的看板版式。');
+  if (data !== undefined) {
+    if (!Array.isArray(data) || data.length < 1 || data.length > 12) throw new Error('看板可包含 1 到 12 个组件。');
+    if (numberFormat !== undefined && numberFormat !== 'integer') throw new Error('数值显示格式无效。');
+    return { title: title.trim(), widgets: [], theme, density, data: data.map(parseDataWidget), ...(numberFormat && { numberFormat }) };
+  }
+  if (!Array.isArray(widgets) || widgets.length < 1 || widgets.length > 12) throw new Error('看板可包含 1 到 12 个组件。');
   if (days !== undefined && days !== 7 && days !== 14) throw new Error('请选择近 7 天或近 14 天。');
   if (dates && (days !== undefined || typeof dates.start !== 'string' || typeof dates.end !== 'string' || !isDate(dates.start) || !isDate(dates.end) || dates.start > dates.end || dateCount(dates) > 366)) throw new Error('请提供有效的日期范围，最长 366 天。');
   if (dates !== undefined && !dates) throw new Error('自定义日期无效。');
@@ -111,6 +142,28 @@ export function parseDashboardPlan(value: unknown): DashboardPlan {
   });
   return { title: title.trim(), widgets: parsed, days, dates: dates && { start: dates.start, end: dates.end }, channel, timeSlot,
     ...(theme ? { theme } : {}), ...(density ? { density } : {}) };
+}
+
+function parseDataWidget(widget: DataWidget): DataWidget {
+  if (!widget || !includes(dataWidgetKinds, widget.kind) || !includes(boardWidths, widget.width)
+    || typeof widget.title !== 'string' || !widget.title.trim() || widget.title.length > 40
+    || typeof widget.file !== 'string' || !widget.file || widget.file.length > 255
+    || typeof widget.sheet !== 'string' || !widget.sheet || widget.sheet.length > 255
+    || !Array.isArray(widget.columns) || !widget.columns.length || widget.columns.length > 8
+    || widget.columns.some((label) => typeof label !== 'string' || label.length > 120)
+    || !Array.isArray(widget.rows) || !widget.rows.length || widget.rows.length > 48
+    || !Number.isSafeInteger(widget.totalRows) || widget.totalRows < widget.rows.length
+    || widget.rows.some((row) => !Array.isArray(row) || row.length !== widget.columns.length || row.some((cell) =>
+      cell !== null && !(typeof cell === 'string' && cell.length <= 220) && !(typeof cell === 'number' && Number.isFinite(cell))))) {
+    throw new Error('无法显示上传数据的看板组件。');
+  }
+  if (widget.kind === 'metric' && (widget.rows.length !== 1 || widget.columns.length !== 1 || typeof widget.rows[0][0] !== 'number')) {
+    throw new Error('指标卡需要一个数值。');
+  }
+  if ((widget.kind === 'line' || widget.kind === 'bar') && !widget.rows.some((row) => row.slice(1).some((cell) => typeof cell === 'number'))) {
+    throw new Error('图表需要横轴和数值列。');
+  }
+  return widget;
 }
 
 function widgetDimension(widget: BoardWidget) {

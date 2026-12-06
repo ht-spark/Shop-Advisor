@@ -1,5 +1,5 @@
 import { defineConfig } from 'vite';
-import { piServer } from './piServer';
+import { piServer } from './server/piServer';
 
 const localPreview = { host: '127.0.0.1', port: 4178, strictPort: true };
 
