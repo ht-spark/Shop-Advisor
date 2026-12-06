@@ -139,6 +139,7 @@ export type Report = {
   proposedAction?: ActionPlan;
   diagnosisEvidenceId?: string;
   diagnosisOnly?: boolean;
+  workbookAnalysis?: boolean;
 };
 
 export function selectDimension(context: Context, summary: Summary): Dimension {
@@ -216,7 +217,7 @@ export type ActionStatus = keyof typeof actionStatuses;
 export type Confirmation = 'stockout' | 'stock-ok';
 
 function baseAction(report: Report, confirmation?: Confirmation): ActionPlan {
-  if (report.proposedAction && confirmation !== 'stock-ok' && (report.proposedAction.type === '先核查' || report.detailStatus === 'ok' && isComparable(report.summary))) return report.proposedAction;
+  if (report.proposedAction && confirmation !== 'stock-ok' && (report.workbookAnalysis || report.proposedAction.type === '先核查' || report.detailStatus === 'ok' && isComparable(report.summary))) return report.proposedAction;
   if (!isComparable(report.summary)) {
     return { type: '先核查', title: '补齐可比日期的订单', detail: '核对收银系统的导出日期，补齐待确认的日期后重新比较。', when: '重新导入并确认覆盖后', watch: '营业额和订单量' };
   }

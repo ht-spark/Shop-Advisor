@@ -1,7 +1,8 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { actionStatuses, demoReviewDataset } from './demo';
+import { ExecutionButton } from './ActionProgressView';
 import { dateCount, dimensions, formatMetric, formatMinuteRange, formatRange, metrics, shiftDate, slotLabel, type Dataset, type DateRange, type Dimension } from './orders';
-import type { ActionRecord, ExperienceDraft, ExperienceUse, Feedback, FeedbackContent, ReviewInput, RoundEvolution } from './evolution';
+import { canTrackAction, type ActionRecord, type ExperienceDraft, type ExperienceUse, type Feedback, type FeedbackContent, type ReviewInput, type RoundEvolution } from './evolution';
 import { generateExperience, getRoundEvolution, getExperienceRating, planActionReview, rateExperience, reviewActionRecord, saveActionStatus, saveFeedback, SemanticRequestError } from './semanticsApi';
 import type { SemanticSelection } from './SemanticsWorkspace';
 import { showTrace, type AnalysisRound } from './analysisTrace';
@@ -330,10 +331,11 @@ export function evolutionActionUses(evolution: RoundEvolution, action: ActionRec
   return evolution.uses.filter(({ stage, relatedId }) => stage === 'action' && relatedId === action.id);
 }
 
-export function RoundEvolutionDetails({ taskId, round, datasets, modelId, track, open, importOrders }: {
+export function RoundEvolutionDetails({ taskId, round, datasets, modelId, track, open, openProgress, importOrders }: {
   taskId: string; round: AnalysisRound; datasets: Dataset[]; modelId?: string; open: (selection: SemanticSelection) => void;
   track: (taskId: string, roundId: string, action?: ActionRecord, draft?: ExperienceDraft) => void;
   importOrders?: (trigger: HTMLElement) => void;
+  openProgress: (id: string, actionId?: string) => void;
 }) {
   const [shown, setShown] = useState(false);
   const { evolution, reload, error } = useRoundEvolution(round.context.storeId, shown ? taskId : undefined, shown ? round.id : undefined);
@@ -351,7 +353,7 @@ export function RoundEvolutionDetails({ taskId, round, datasets, modelId, track,
       {action && <div key={action.id} className="evolution-section" id={`analysis-action-${action.id}`}>
         <p><strong>{action.plan.title}</strong></p><p>{action.plan.detail}</p>
         <ExperienceUses items={evolutionActionUses(evolution, action)} open={open} />
-        {action.progressId ? <p className="semantic-meta">执行与效果记录见进度监控。</p> : <>
+        {canTrackAction(action) ? <ExecutionButton action={action} taskId={taskId} roundId={round.id} open={openProgress} saved={reload} /> : <>
           <ActionExecution action={action} round={evolution.round} datasets={datasets} changed={reload} tracked={(item) => track(taskId, round.id, item)} importOrders={importOrders} />
           <FeedbackEditor evolution={evolution} action={action} modelId={modelId} changed={reload}
             draftSaved={(draft) => track(taskId, round.id, undefined, draft)} open={open} />

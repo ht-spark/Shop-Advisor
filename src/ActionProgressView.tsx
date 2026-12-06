@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Activity, ArrowLeft, ArrowRight, RefreshCw, Trash2 } from 'lucide-react';
 import { progressMetrics as metricNames, type ActionProgress, type ProgressVersion } from './actionProgress';
-import type { ActionRecord, ReviewMeasurement } from './evolution';
+import { canTrackAction, type ActionRecord, type ReviewMeasurement } from './evolution';
 import { formatMetric, formatRange, shiftDate } from './orders';
 import { configureActionProgress, confirmActionProgress, deleteActionProgress, finishActionProgress, getActionProgress, reviewActionProgress, reviseActionProgress, startActionProgress, withdrawActionProgress } from './semanticsApi';
 
@@ -31,11 +31,11 @@ export function ExecutionButton({ action, taskId, roundId, open, saved }: {
     } catch (reason) { setError(errorMessage(reason)); }
     finally { setBusy(false); }
   }
-  if (action.plan.type !== '小范围试做') return null;
+  if (!canTrackAction(action)) return null;
   if (action.progressDeletedAt) return <p className="semantic-meta">跟踪记录已删除。</p>;
   return <div className="progress-execution">
     <button className="button button-primary" type="button" disabled={busy} onClick={() => void start()}>
-      {action.progressId && action.executedOn ? '查看进度' : busy ? '正在记录…' : '确认已执行'}
+      {action.progressId && action.executedOn ? '查看进度' : busy ? '正在记录…' : action.plan.type === '先核查' ? '开始跟踪' : '确认已执行'}
     </button>
     {!action.executedOn && <details><summary>指定执行日期</summary><label className="field">实际执行日期
       <input type="date" value={executedOn} onChange={(event) => setExecutedOn(event.target.value)} /></label></details>}
@@ -112,14 +112,14 @@ export default function ActionProgressView({ storeId, storePicker, selected, sel
     {records && !selected && (!records.length ? <section className="panel progress-empty" aria-labelledby="progress-empty-title">
       <Activity size={20} aria-hidden="true" />
       <div><h2 id="progress-empty-title">暂无跟踪记录</h2>
-        <p>在分析中确认方案已执行后，就能在这里查看进度。</p></div>
+        <p>在分析的「下一步行动」中开始跟踪或确认已执行。</p></div>
     </section> :
       <div className="semantic-list">{records.map((record) => {
         const active = record.versions.find(({ action }) => action.id === record.activeId)!;
         const latest = active.reviews.at(-1);
         return <article className="semantic-row" key={record.id}>
           <div className="semantic-row-body"><h2>{active.action.plan.title}</h2><p className="semantic-meta">{status(record, active)} · {record.versions.length} 个版本</p>
-            <p className="semantic-row-description">{latest?.review ? evaluation[latest.review.evaluation] : latest?.gap ? '最近回看缺少订单' : '等待回看'}{active.nextDate && !record.ended && (!active.outcome || active.outcome.state === 'withdrawn') ? ' · 下次 ' + active.nextDate : ''}</p></div>
+            <p className="semantic-row-description">{latest?.review ? evaluation[latest.review.evaluation] : latest?.gap ? '待补回看依据' : '等待回看'}{active.nextDate && !record.ended && (!active.outcome || active.outcome.state === 'withdrawn') ? ' · 下次 ' + active.nextDate : ''}</p></div>
           <div className="progress-row-actions">
             <button type="button" className="text-button" onClick={() => open(record.id)}>查看进度 <ArrowRight size={15} aria-hidden="true" /></button>
             <button type="button" className="text-button button-icon progress-delete" aria-label={active.action.plan.title + '：删除跟踪记录'} title="删除跟踪记录"
@@ -236,7 +236,7 @@ function ProgressDetail({ item, version, update, open, follow, experience, impor
         <button type="button" className="button button-outline" disabled={busy} onClick={() => { if (!follow(item, version)) setError('原分析任务暂不可用。'); }}>继续追问</button>
         {action.executedOn && !locked && <button type="button" className="button button-outline" disabled={busy} onClick={() => void reviewNow()}>
           <RefreshCw size={14} aria-hidden="true" />{reviewing ? '正在回看…' : '立即回看'}</button>}
-        {item.scope === 'business' && importOrders && !locked && <button type="button" className="button button-outline" onClick={(e) => importOrders(e.currentTarget)}>导入后续订单</button>}
+        {item.scope === 'business' && action.source !== 'workbook' && importOrders && !locked && <button type="button" className="button button-outline" onClick={(e) => importOrders(e.currentTarget)}>导入后续订单</button>}
       </div>
       {!action.executedOn && !item.ended && <form className="progress-controls" onSubmit={(event) => {
         event.preventDefault();

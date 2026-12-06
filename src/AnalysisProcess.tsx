@@ -115,11 +115,12 @@ export const ToolTrace = memo(function ToolTrace({ calls, openSemantics, taskId,
   return <div className="trace-list">{root.map((call, index) => renderCall(call, index))}</div>;
 });
 
-export const AnalysisProcess = memo(function AnalysisProcess({ round, taskId, clarify, clarifyRef, openSemantics, retry, retryId, historical, datasets, modelId, track, importOrders }: {
+export const AnalysisProcess = memo(function AnalysisProcess({ round, taskId, clarify, clarifyRef, openSemantics, openProgress, retry, retryId, historical, datasets, modelId, track, importOrders }: {
   round: AnalysisRound; taskId: string; clarify?: () => void; clarifyRef?: React.Ref<HTMLButtonElement>;
   openSemantics: (selection: SemanticSelection) => void; retry?: () => void; retryId?: string;
   historical?: boolean; datasets: Dataset[]; modelId?: string; track: (taskId: string, roundId: string, action?: ActionRecord, draft?: ExperienceDraft) => void;
   importOrders?: (trigger: HTMLElement) => void;
+  openProgress: (id: string, actionId?: string) => void;
 }) {
   const { context, status, calls, clarification, answered } = round;
   const intent = latestMatching(calls, ({ tool }) => tool === intentTool);
@@ -185,6 +186,6 @@ export const AnalysisProcess = memo(function AnalysisProcess({ round, taskId, cl
       </li>}
     </ol>
     {round.registered && historical && <RoundEvolutionDetails taskId={taskId} round={round} datasets={datasets} modelId={modelId}
-      track={track} open={openSemantics} importOrders={importOrders} />}
+      track={track} open={openSemantics} openProgress={openProgress} importOrders={importOrders} />}
   </details>;
 });

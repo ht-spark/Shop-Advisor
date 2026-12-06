@@ -185,10 +185,10 @@ function Workspace({ focusOnEntry }: { focusOnEntry: boolean }) {
   const suggested = selectDimension({ ...context, metric: 'revenue' }, summary);
   const defaultDimension = options.dimensions.includes(suggested) ? suggested : options.dimensions[0];
   const dimension = scopedLocation && location.dimension && options.dimensions.includes(location.dimension) ? location.dimension : defaultDimension;
-  const model = modelId === null ? pi.models[0] ?? null : pi.models.find((item) => item.id === modelId) ?? null;
+  const model = pi.models.find((item) => item.id === modelId) ?? pi.models[0] ?? null;
   const quickLevel = model ? thinkingLevels[model.id] : undefined;
   const thinkingLevel = quickLevel && model && supportsThinkingLevel(model, quickLevel) ? quickLevel : undefined;
-  const flow = useAnalysis(dataset, context, storeImports, model, thinkingLevel, workspace?.entries, bindings);
+  const flow = useAnalysis(dataset, context, storeImports, model, thinkingLevel, bindings);
 
   useEffect(() => {
     if (!selectedStore) return;
@@ -316,7 +316,7 @@ function Workspace({ focusOnEntry }: { focusOnEntry: boolean }) {
 
   function fromDashboard(context: Context) {
     if (!storeId || missingDataset) return;
-    if (cleanEdition && !model) { openSettings(); return; }
+    if (!model) { openSettings(); return; }
     flow.begin(context.metric, undefined, { ...context, storeId, analysisStoreId: storeId }, dataset);
     update({ view: 'analysis', store: storeId, metric: context.metric });
   }

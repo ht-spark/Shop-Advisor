@@ -267,7 +267,7 @@ export function DashboardDesigner({ titleId = 'board-designer-title', draftKey, 
             <div className="composer-footer">
               <div className="composer-tools"><ComposerUpload accept={dashboardAttachmentAccept} disabled={Boolean(stage) || reading} onFiles={addFiles} /></div>
               <div className="composer-submit">
-                <ComposerModels {...composerModels} allowRules={false} />
+                <ComposerModels {...composerModels} />
                 {stage ? <button type="button" className="button button-outline send-question" aria-label="停止生成" onClick={stop}><Square size={13} fill="currentColor" aria-hidden="true" /></button>
                   : <button type="submit" className="button button-primary send-question" aria-label="发送看板需求" disabled={reading || (!formatCommand && (!model || (!input.trim() && !attachments.length)))}><ArrowUp size={19} aria-hidden="true" /></button>}
               </div>

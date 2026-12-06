@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { SemanticError } from './businessSemantics';
 import { demoReviewDataset } from '../src/demo';
+import { canTrackAction } from '../src/evolution';
 import { dateCount, datesIn, includesDate, isDate, shiftDate, type Dataset, type DateRange } from '../src/orders';
 import { progressMetrics, type ActionProgress, type ProgressConfirmation, type ProgressIdentity, type ProgressMetric, type ProgressReview, type ProgressRevision, type ProgressSettings, type ProgressStart, type ProgressVersion } from '../src/actionProgress';
 import type { ActionRecord, DraftSave, ExperienceDraft, Feedback, FeedbackContent, FeedbackRequest, ReviewInput, ReviewMeasurement, RoundRecord } from '../src/evolution';
@@ -91,9 +92,9 @@ export function createProgress(db: DatabaseSync, deps: Dependencies) {
       const oldVersion = item && getVersion(item, source.id);
       if (oldVersion?.action.executedOn) return item!;
       if (item?.ended) fail('这条跟踪已结束，请从新方案开始。', 409);
-      if (source.plan.type !== '小范围试做') fail('请先确认具体的试做方案。');
+      if (!canTrackAction(source)) fail('请先确认具体的行动方案。');
       const actualToday = today(store, now);
-      const executedOn = body.executedOn || source.executedOn || (store.scope === 'demo' ? demoReviewDataset(source.context).range.start : actualToday);
+      const executedOn = body.executedOn || source.executedOn || (store.scope === 'demo' && source.source !== 'workbook' ? demoReviewDataset(source.context).range.start : actualToday);
       if (!isDate(executedOn) || (store.scope === 'business' && executedOn > actualToday)) fail('请选择有效的实际执行日期。');
       const frequency = item?.frequency ?? 3;
       const id = item?.id ?? randomUUID();
@@ -163,7 +164,7 @@ export function createProgress(db: DatabaseSync, deps: Dependencies) {
     const startDate = action.executedOn ?? fail('请先确认执行此版本。');
     if (item.ended || (version.outcome && version.outcome.state !== 'withdrawn')) return item;
     let end = shiftDate(today(store, now), -1);
-    if (item.scope === 'demo') {
+    if (item.scope === 'demo' && action.source !== 'workbook') {
       const available = demoReviewDataset(action.context).range.end;
       if (end > available) end = available;
     }
@@ -213,6 +214,9 @@ export function createProgress(db: DatabaseSync, deps: Dependencies) {
     });
     const work = (async () => {
       const result = { window, observation, checkedAt: stamp(), automatic };
+      if (action.source === 'workbook') {
+        return saveResult({ ...result, gap: '本方案的依据是对话附件。可根据实际执行情况确认有效，或继续追问并提供同口径的后续附件。' });
+      }
       if (item.scope === 'business' && (!baselineDataset || !observationDataset)) {
         return saveResult({ ...result, gap: '缺少可用订单。请导入覆盖 ' + datesIn(baseline).join('、') + ' 和 ' + datesIn(observation).join('、') + ' 的同店订单。' });
       }
@@ -269,7 +273,7 @@ export function createProgress(db: DatabaseSync, deps: Dependencies) {
       if (!store || store.deletedAt || item.deletedAt || item.ended || !version.nextDate || (version.outcome && version.outcome.state !== 'withdrawn')) continue;
       // Use the latest completed scheduled window on restart. The next date stays on the same cadence.
       const localDate = today(store, now);
-      const demoEnd = item.scope === 'demo' ? shiftDate(demoReviewDataset(version.action.context).range.end, 1) : localDate;
+      const demoEnd = item.scope === 'demo' && version.action.source !== 'workbook' ? shiftDate(demoReviewDataset(version.action.context).range.end, 1) : localDate;
       const date = demoEnd < localDate ? demoEnd : localDate;
       if (date < version.nextDate) continue;
       const elapsed = dateCount({ start: version.nextDate, end: date }) - 1;

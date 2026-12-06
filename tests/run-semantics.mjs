@@ -10,7 +10,7 @@ try {
     entryPoints: ['tests/businessSemantics.test.ts'],
     bundle: true, format: 'esm', platform: 'node', target: 'node22', packages: 'external', write: false,
   });
-  const bundled = outputFiles[0].text.replaceAll(/from "(@earendil-works\/[^"]+|yauzl)"/g, (_, name) => `from "${import.meta.resolve(name)}"`)
+  const bundled = outputFiles[0].text.replaceAll(/from "(@earendil-works\/[^"]+|marked|yauzl)"/g, (_, name) => `from "${import.meta.resolve(name)}"`)
     .replaceAll(/import\("(xlsx|node-pty)"\)/g, (_, name) => `import("${import.meta.resolve(name)}")`)
     .replaceAll('import.meta.resolve("@earendil-works/pi-coding-agent/rpc-entry")', JSON.stringify(import.meta.resolve('@earendil-works/pi-coding-agent/rpc-entry')));
   const path = join(directory, 'semantics.test.mjs');

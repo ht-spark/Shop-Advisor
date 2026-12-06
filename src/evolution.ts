@@ -15,10 +15,15 @@ export type ActionDecision = {
 };
 export type ActionRecord = {
   id: string; version: number; plan: ActionPlan; decision: ActionDecision; context: Context;
+  source?: 'workbook';
   progressId?: string;
   progressDeletedAt?: string;
   status?: ActionStatus; executedOn?: string; reviewPlan?: ReviewPlan; review?: ActionReview; reviews?: ActionReview[];
 };
+export function canTrackAction(action: ActionRecord) {
+  const { plan } = action;
+  return Boolean(action.progressId || plan.type === '小范围试做' || (plan.type === '先核查' && plan.reason && plan.scope && plan.stopCondition));
+}
 export type SideMetric = { name: string; baseline?: number; target?: number; actual: number; operator: 'min' | 'max'; source?: 'owner' };
 export type ReviewInput = {
   baseline: DateRange; observation: DateRange; metric: Metric | 'bundle_share'; target?: number; direction?: 'min' | 'max'; side?: SideMetric[];

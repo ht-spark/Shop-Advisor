@@ -255,11 +255,12 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
   const actionRecord = evidence.evolution?.actions.at(-1);
   const followUp = trackedFollowUp && trackedFollowUp.item.taskId === task?.id ? trackedFollowUp : undefined;
   const diagnosisCalls = rounds?.length ? [] : liveCalls;
-  const hasDiagnosis = Boolean(task && !workbookNames && (report || diagnosisCalls.length));
+  const hasDiagnosis = Boolean(task && !workbookNames && !report?.workbookAnalysis && (report || diagnosisCalls.length));
   const diagnosisOpen = hasDiagnosis && diagnosisTaskId === task?.id;
   const diagnosisLabel = report ? '诊断结果' : '查数过程';
   const latestIntent = latestMatching(rounds?.at(-1)?.calls, ({ tool, status }) => tool === intentTool && status === 'ok')?.output as { recommendAction?: boolean } | undefined;
-  const nextAction = !pending && !question && hasDiagnosis && active && report && report.detailStatus !== 'error'
+  const nextAction = !pending && !question && (hasDiagnosis || report?.workbookAnalysis) && active && report && report.detailStatus !== 'error'
+    && (!report.workbookAnalysis || activeRound?.id === rounds?.at(-1)?.id)
     && !report.diagnosisOnly && latestIntent?.recommendAction !== false
     ? evidence.evolution?.actions.at(-1)?.plan ?? (active.confirmation ? actionFor(report, active.confirmation) : activeRound?.action ?? actionFor(report))
     : undefined;
@@ -279,7 +280,7 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
       stores.some((item) => item.id !== store.id && item.name === store.name && item.scope === store.scope) ? store.id.slice(0, 8) : undefined].filter(Boolean).join(' · ') || undefined,
   }));
   const storeName = storeOptions.find((item) => item.value === storeId)?.label;
-  const ready = Boolean(storeId && analysisDataset && !storeLoading && !storeError && (!cleanEdition || flow.model));
+  const ready = Boolean(storeId && analysisDataset && !storeLoading && !storeError && flow.model);
 
   useLayoutEffect(() => { following.current = true; }, [task?.id]);
   useLayoutEffect(() => {
@@ -300,7 +301,7 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
   function renderRounds(index: number) {
     if (!task) return null;
     return roundsByMessage.get(index)?.map((round) => <AnalysisProcess key={round.id} round={round} taskId={task.id}
-      openSemantics={openSemantics} historical={round.id !== flow.active?.roundId} datasets={flow.reviewDatasets}
+      openSemantics={openSemantics} openProgress={openProgress} historical={round.id !== flow.active?.roundId || !hasDiagnosis} datasets={flow.reviewDatasets}
       modelId={round.engine === 'pi' ? flow.model?.id : undefined} track={flow.trackEvolution} importOrders={importOrders} clarify={round === waitingRound && !pending ? openQuestion : undefined}
       clarifyRef={round === waitingRound ? clarifyButton : undefined} retry={retryCall ? flow.retry : undefined} retryId={retryCall?.id} />);
   }
@@ -529,7 +530,7 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
             <div className="analysis-start composer-measure">
               <h2>今天想分析什么？</h2>
               {composer}
-              {cleanEdition && !flow.model && <button type="button" className="text-button" onClick={(event) => openSettings(event.currentTarget)}>配置模型后开始分析</button>}
+              {!flow.model && <button type="button" className="text-button" onClick={(event) => openSettings(event.currentTarget)}>配置模型后开始分析</button>}
               {!cleanEdition && <div className="starter-questions">{starterQuestions.map((question) => (
                 <button type="button" className="text-button" key={question} disabled={!ready} onClick={() => flow.send(question)}>{question}<ArrowRight size={14} aria-hidden="true" /></button>
               ))}</div>}
@@ -554,8 +555,8 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
                     {nextAction && <section className="analysis-next-action" aria-labelledby="next-action-heading">
                       <div className="analysis-action-copy"><h2 id="next-action-heading">下一步行动</h2><p>{nextAction.title}</p></div>
                       {task && activeRound?.registered && actionRecord && <ExecutionButton key={actionRecord.id} action={actionRecord} taskId={task.id} roundId={activeRound.id} open={openProgress} saved={evidence.reload} />}
-                      <button type="button" className="button button-outline" aria-controls="diagnosis-result" aria-expanded={diagnosisOpen}
-                        onClick={(event) => openDiagnosis(event.currentTarget)}>查看完整诊断 <ArrowRight size={14} aria-hidden="true" /></button>
+                      {hasDiagnosis && <button type="button" className="button button-outline" aria-controls="diagnosis-result" aria-expanded={diagnosisOpen}
+                        onClick={(event) => openDiagnosis(event.currentTarget)}>查看完整诊断 <ArrowRight size={14} aria-hidden="true" /></button>}
                     </section>}
                   </div>
                   {question && !pending && !waitingRound && <div className="clarification-waiting">

@@ -205,7 +205,7 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
   const [showDraft, setShowDraft] = useState(true);
   const [files, setFiles] = useState<PiAttachment[]>([]);
   const previousAttachments = useRef(new Map<string, { messageId: string; file: PiAttachment }[]>());
-  const [stage, setStage] = useState<'reading' | 'replying' | 'saving' | 'loading'>();
+  const [stage, setStage] = useState<'reading' | 'thinking' | 'drafting' | 'replying' | 'saving' | 'loading'>();
   const [streaming, setStreaming] = useState('');
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
@@ -233,7 +233,7 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
     if (!open || loadedSession.current === session.id) return;
     let valid = true;
     setStage('loading');
-    void getFillState(session.id).then((next) => {
+    void getFillState(session.id, AbortSignal.timeout(10_000)).then((next) => {
       if (valid) { loadedSession.current = session.id; setState(next); }
     }).catch((reason) => {
       if (valid) setError(messageOf(reason));
@@ -394,6 +394,14 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
     let reply = '';
     let done = false;
     let notified = false;
+    let receivedDraft = false;
+    const applyDraft = (next: FillDraft) => {
+      receivedDraft = true;
+      patch({ target: next.target, updatedAt: new Date().toISOString() });
+      setState((value) => ({ ...value, draft: next }));
+      setShowDraft(true);
+      if (attachments.length) previousAttachments.current.set(session.id, attachments.map((file) => ({ messageId: outgoing.id, file })));
+    };
     setInput('');
     if (attachments.length) setFiles([]);
     setError('');
@@ -411,6 +419,8 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
         attachments, previousAttachments: chosenMode === 'help' ? [] : previousAttachments.current.get(session.id) ?? [],
       }, (event) => {
         if (event.type === 'reading') setStage('reading');
+        if (event.type === 'progress') setStage(event.stage);
+        if (event.type === 'draft') applyDraft(event.draft);
         if (event.type === 'notice') { notified = true; setNotice((value) => [value, event.message].filter(Boolean).join(' ')); }
         if (event.type === 'text') { reply += event.delta; setStreaming(reply); setStage('replying'); }
         if (event.type === 'done') {
@@ -424,34 +434,33 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
             question: mode === 'fill' ? event.question : session.question });
           if (event.draft) {
             setSelection([]);
-            setState((value) => ({ ...value, draft: event.draft! }));
-            setShowDraft(true);
+            applyDraft(event.draft);
           }
           if (event.question && mode === 'fill') setAnswering(true);
           if (attachments.length) previousAttachments.current.set(session.id, attachments.map((file) => ({ messageId: outgoing.id, file })));
         }
       }, abort.signal);
     } catch (reason) {
-      if (!done) {
-        patch({ messages: messageHistory });
-        setInput(prompt);
-        if (attachments.length) setFiles(attachments);
-      }
       if (!abort.signal.aborted) {
         setError(messageOf(reason));
         if (!target && messageOf(reason).includes('选择门店')) storePicker.current?.focus();
       }
       if (chosenMode !== 'help') {
-        await getFillState(session.id).then((next) => {
+        await getFillState(session.id, AbortSignal.timeout(5_000)).then((next) => {
           setState(next);
-          if (next.draft && !draft) patch({ target: next.draft.target, updatedAt: new Date().toISOString() });
+          if (next.draft && next.draft.version !== draft?.version) applyDraft(next.draft);
         }).catch(() => {});
+      }
+      if (!done && !receivedDraft) {
+        patch({ messages: messageHistory });
+        setInput(prompt);
+        if (attachments.length) setFiles(attachments);
       }
     } finally {
       controller.current = null;
       setStage(undefined);
       setStreaming('');
-      if (abort.signal.aborted && !notified) setNotice('已停止回复。');
+      if (abort.signal.aborted && !notified) setNotice(receivedDraft ? '已停止回复，已整理的草稿可以继续核对。' : '已停止回复。');
     }
   }
 
@@ -512,7 +521,10 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
   const storeLabel = (store: SemanticStore) => stores.some(({ id, name }) => id !== store.id && name === store.name)
     ? `${store.name}（${store.id.slice(0, 8)}）` : store.name;
   const displayedStore = selectedStore ? storeLabel(selectedStore) : storePlaceholder;
-  const activity = stage === 'reading' ? '读取资料' : stage === 'saving' ? '正在保存' : stage === 'replying' ? '正在回复' : stage === 'loading' ? '正在读取草稿' : '';
+  const activity = stage ? {
+    reading: '正在读取资料', thinking: '正在等待模型响应', drafting: '正在校对草稿',
+    saving: '正在保存', replying: '正在回复', loading: '正在读取草稿',
+  }[stage] : '';
   return <div ref={panelRoot} className="global-assistant" data-analysis={context.page === 'analysis'} data-open={open}>
     <button ref={launcher} type="button" className="button button-outline global-assistant-launcher" aria-label="全局助手"
       aria-expanded={open} aria-controls={open ? 'global-assistant-panel' : undefined} onClick={() => open ? close() : show()}>

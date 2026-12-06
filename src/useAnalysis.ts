@@ -1,52 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { type AnalysisTask, type Diagnosis, type Draft, type Message, readTasks, resultMessage, selectedTaskKey, taskBelongsToStore, taskWasDeleted, taskStorageKey } from './analysisTasks';
-import { actionFor, actionStatuses, analyze, demoDataset, reviewAction, type ActionStatus, type Call, type Confirmation, type Report } from './demo';
+import { type AnalysisTask, type Diagnosis, type Message, readTasks, resultMessage, selectedTaskKey, taskBelongsToStore, taskWasDeleted, taskStorageKey } from './analysisTasks';
+import { actionFor, actionStatuses, demoDataset, reviewAction, type ActionStatus, type Call, type Confirmation, type Report } from './demo';
 import { delegationTool, evidenceTool, finishTraceCalls, intentTool, latestMatching, saveRound, subtaskTrace, updateTraceCall, type AnalysisRound } from './analysisTrace';
-import { dateCount, dayOptions, dimensions, formatRange, isDate, makeContext, metricKeys, metrics, sceneKeys, type Context, type Dataset, type Metric, type Period } from './orders';
-import { streamPi, type Clarification, type PiClarification, type SavedModel, type PiAttachment } from './piApi';
-import { emptyStoreDatasetId, matchingMetricDefinitions, matchingMetrics, type SemanticEntry, type StoreDeletion } from './semantics';
-import { analyzeRound, matchAction } from './semanticsApi';
+import { dimensions, formatRange, metrics, sceneKeys, type Context, type Dataset, type Metric } from './orders';
+import { streamPi, type PiClarification, type SavedModel, type PiAttachment } from './piApi';
+import { emptyStoreDatasetId, type SemanticEntry, type StoreDeletion } from './semantics';
+import { matchAction } from './semanticsApi';
 import type { ActionRecord, ExperienceDraft } from './evolution';
 import type { ThinkingLevel } from './modelOptions';
 import { cleanEdition } from './buildEdition';
 
-type Activity = { engine: 'rules' | 'pi'; answer?: string; calls?: Call[]; notice?: string };
+type Activity = { engine: 'pi'; answer?: string; calls?: Call[]; notice?: string };
 type Job = { engine: Activity['engine']; cancel: () => void };
 
 const emptyMessages: Message[] = [];
 const emptyCalls: Call[] = [];
-function readPeriod(text: string, current: Context['current']): Period | undefined {
-  const input = text.normalize('NFKC').replace(/\s/g, '');
-  if (/用(任务|看板)日期/.test(input)) return current;
-  const dates = input.match(/\d{4}-\d{2}-\d{2}/g);
-  if (dates?.length === 2 && dates.every(isDate) && dates[0] <= dates[1]) {
-    const range = { start: dates[0], end: dates[1] };
-    if (dateCount(range) <= 366) return range;
-  }
-  const oneWeek = /(?<![\d零一二两三四五六七八九十百])(7天|七天|一周|1周)/.test(input);
-  const twoWeeks = /(?<![\d零一二两三四五六七八九十百])(14天|十四天|两周|二周|2周)/.test(input);
-  if (oneWeek && !twoWeeks) return 7;
-  if (twoWeeks && !oneWeek) return 14;
-}
-
-function clarification(draft: Draft, firstMessage: boolean) {
-  if (!draft.metric) return firstMessage ? '你想先看哪项？可以从营业额、订单量或客单价开始。' : '请从营业额、订单量和客单价里选一项。';
-  return `你想看哪段时间的${metrics[draft.metric]}？请选择具体日期范围。`;
-}
-
-function ruleQuestion(task: AnalysisTask, dataset: Dataset): Clarification | undefined {
-  const draft = task.draft;
-  if (!draft) return;
-  if (draft.issue) return { id: `${task.id}-${task.messages.length}`, question: draft.issue.message,
-    options: draft.issue.options.map((label) => ({ label, value: label })) };
-  const metric = draft.metric;
-  const options = metric ? [...dayOptions.map((days) => ({
-    label: `近 ${days} 天（${formatRange(makeContext(dataset, days, metric).current, true)}）`, value: `近 ${days} 天`,
-  })), { label: `用任务日期（${formatRange(task.context.current, true)}）`, value: '用任务日期' }]
-    : metricKeys.map((key) => ({ label: metrics[key], value: metrics[key] }));
-  return { id: `${task.id}-${task.messages.length}`, question: task.messages.at(-1)?.text ?? clarification(draft, true), options };
-}
-
 function readSelection() {
   try {
     const value = sessionStorage.getItem(selectedTaskKey);
@@ -85,7 +53,7 @@ function reportRound(round: AnalysisRound, report: Report): AnalysisRound {
     action: report.detailStatus === 'error' || report.diagnosisOnly ? undefined : actionFor(report) };
 }
 
-export function useAnalysis(dataset: Dataset, baseContext: Context, imports: Dataset[], model: SavedModel | null, thinkingLevel?: ThinkingLevel, entries: SemanticEntry[] = [], bindings: Record<string, string> = {}) {
+export function useAnalysis(dataset: Dataset, baseContext: Context, imports: Dataset[], model: SavedModel | null, thinkingLevel?: ThinkingLevel, bindings: Record<string, string> = {}) {
   const [tasks, setTasks] = useState(readTasks);
   const [selections, setSelections] = useState<Record<string, string | null | undefined>>(readSelection);
   const [activities, setActivities] = useState<Record<string, Activity>>({});
@@ -98,7 +66,7 @@ export function useAnalysis(dataset: Dataset, baseContext: Context, imports: Dat
   const activity = task && activities[task.id];
   const active = task?.diagnosis;
   const analysisDataset = storeId ? (task ? findDataset(task.context.datasetId) : dataset) : undefined;
-  const question = task?.clarification ?? (!cleanEdition && task && analysisDataset ? ruleQuestion(task, analysisDataset) : undefined);
+  const question = task?.clarification;
 
   useEffect(() => {
     try {
@@ -154,41 +122,6 @@ export function useAnalysis(dataset: Dataset, baseContext: Context, imports: Dat
       delete next[id];
       return next;
     });
-  }
-
-  async function runRules(id: string, selected: Dataset, round: AnalysisRound, retry?: Report, expression = '', retryRoundId?: string, userMessage?: string) {
-    if (jobs.current.has(id)) return;
-    const controller = new AbortController();
-    const job: Job = { engine: 'rules', cancel: () => controller.abort() };
-    jobs.current.set(id, job);
-    setActivities((current) => ({ ...current, [id]: { engine: 'rules' } }));
-    const context = { ...round.context, analysisStoreId: round.context.analysisStoreId ?? storeId };
-    try {
-      const result = retry && !retryRoundId ? { snapshot: retry.semantics!, report: undefined, newCalls: undefined }
-        : await analyzeRound(id, round.id, tasks.find((item) => item.id === id)?.prompt ?? expression, selected, context, expression, retryRoundId, controller.signal, userMessage, round.answered?.question);
-      const { snapshot } = result;
-      if (jobs.current.get(id) !== job) return;
-      if (snapshot) round = { ...round, memories: snapshot.memories, memoryContextId: snapshot.id };
-      const issue = snapshot?.issues[0];
-      if (issue) {
-        updateTask(id, (item) => ({ ...recordRound(item, { ...round, status: 'waiting', clarification: { question: issue.message } }), draft: { prompt: expression, metric: context.metric, period: context.current, issue },
-          messages: [...item.messages, { author: 'assistant', text: issue.message }] }));
-        return;
-      }
-      // Older tasks can still retry locally when their original server evidence predates round storage.
-      const report = retry && !retryRoundId ? analyze(selected, retry.context, retry, snapshot) : result.report!;
-      const newCalls = retry && !retryRoundId ? report.calls.slice(retry.calls.length).map((call) => ({ ...call, id: crypto.randomUUID(), retryOf: retry.calls.at(-1)?.id })) : result.newCalls!;
-      const finished = reportRound({ ...round, calls: newCalls.map((call) => ({ ...call, id: call.id ?? crypto.randomUUID() })), registered: Boolean(report.semantics?.id && (!retry || retryRoundId)) }, report);
-      updateTask(id, (item) => ({ ...recordRound(item, finished), context: report.context, diagnosis: { report, roundId: round.id }, calls: undefined, notice: undefined,
-        messages: [...item.messages, { author: 'assistant', text: resultMessage(report) }] }));
-    } catch (error) {
-      if (jobs.current.get(id) === job) {
-        const notice = error instanceof Error ? error.message : '暂时无法查询经营数据，请重试。';
-        updateTask(id, (item) => ({ ...recordRound(item, { ...round, status: 'failed', notice }), notice }));
-      }
-    } finally {
-      if (jobs.current.get(id) === job) finishJob(id);
-    }
   }
 
   async function runPi(target: AnalysisTask, message: string, selected: Dataset, context: Context, attachments: PiAttachment[] = [], skill?: string, retry?: Report, explicit = false, progressContext?: string) {
@@ -298,85 +231,37 @@ export function useAnalysis(dataset: Dataset, baseContext: Context, imports: Dat
 
   function begin(metric: Metric, prompt = `帮我看看${metrics[metric]}为什么变化。`, dashboardContext?: Context, selected = dataset) {
     const context = dashboardContext ?? { ...baseContext, metric };
-    if (!storeId || context.analysisStoreId !== storeId || selected.id !== dataset.id || (cleanEdition && !model)) return;
+    if (!storeId || !model || context.analysisStoreId !== storeId || selected.id !== dataset.id) return;
     const next = startTask(prompt, context);
-    if (model) {
-      void runPi(next, `${prompt}\n请分析${formatRange(context.current)}的${metrics[metric]}。`, selected, context, [], undefined, undefined, true);
-    } else if (!cleanEdition) {
-      const round = startRound(next, context);
-      append(next, [{ author: 'user', text: prompt }], { rounds: [round] });
-      void runRules(next.id, selected, round);
-    }
-  }
-
-  function continueRules(target: AnalysisTask, next: Draft, userText: string, selected: Dataset) {
-    const message: Message = { author: 'user', text: userText };
-    const round = startRound(target, target.context);
-    if (round.answered) round.answered.answer = userText;
-    if (next.metric && next.period) {
-      const context = { ...makeContext(selected, next.period, next.metric, target.context.filters),
-        storeId: target.context.storeId, storeName: target.context.storeName, analysisStoreId: storeId };
-      const issue = target.draft?.issue;
-      const expression = issue?.field === 'channel' ? userText : issue ? `${next.prompt} ${userText}` : next.prompt;
-      if (issue?.field === 'channel') context.filters = { ...context.filters, channel: userText };
-      round.context = context;
-      append(target, [message], { draft: undefined, notice: undefined, rounds: recordRound(target, round, userText).rounds });
-      void runRules(target.id, selected, round, undefined, expression, undefined, userText);
-    } else {
-      const question = clarification(next, !target.draft);
-      const waiting: AnalysisRound = { ...round, status: 'waiting', clarification: { question } };
-      append(target, [message, { author: 'assistant', text: question }], { draft: next, notice: undefined, rounds: recordRound(target, waiting, userText).rounds });
-    }
+    void runPi(next, `${prompt}\n请分析${formatRange(context.current)}的${metrics[metric]}。`, selected, context, [], undefined, undefined, true);
   }
 
   function send(text: string, attachments: PiAttachment[] = [], skill?: string, progressContext?: string) {
     const prompt = text.trim();
-    if (!prompt || (task && jobs.current.has(task.id)) || (cleanEdition && !model)) return;
+    if (!prompt || !model || (task && jobs.current.has(task.id))) return;
     if (!analysisDataset) {
       if (task) updateTask(task.id, (item) => ({ ...item, notice: '找不到这个任务使用的经营数据，请重新导入该订单文件。' }));
       return;
     }
     const context = task ? { ...task.context, storeId: baseContext.storeId, storeName: baseContext.storeName, analysisStoreId: storeId }
       : { ...baseContext, metric: 'revenue' as const };
-    const target = task ?? startTask(prompt, context);
-    if (target.clarification && !model) { updateTask(target.id, (item) => ({ ...item, notice: '请选择一个模型后继续补充信息。' })); return; }
-    if (model && (cleanEdition || !target.draft)) { void runPi(target, prompt, analysisDataset, context, attachments, skill, undefined, false, progressContext); return; }
-    if (cleanEdition) return;
-    if (progressContext && !target.draft) {
-      append(target, [{ author: 'user', text: prompt }, { author: 'assistant', text: '已带入正在跟踪的方案和最近的回看记录。规则演示支持记录你决定调整的做法。' }], { notice: undefined });
-      return;
-    }
-    const storeEntries = entries;
-    const customMetrics = target.draft ? [] : matchingMetricDefinitions(prompt, storeEntries);
-    if (customMetrics.length) {
-      const definitions = customMetrics.map((entry) => `**${entry.title}**　${entry.description}\n\n单位 ${entry.unit}，所需数据 ${entry.dataFields}。`).join('\n\n');
-      append(target, [{ author: 'user', text: prompt }, { author: 'assistant', text: `${definitions}\n\n当前可查询营业额、订单量和客单价。自定义口径可供参考。` }], { notice: undefined });
-      return;
-    }
-    const draft = target.draft;
-    const matchedMetrics = matchingMetrics(prompt, storeEntries);
-    const next = { prompt: draft?.prompt ?? prompt, metric: draft?.metric ?? (matchedMetrics.length === 1 ? matchedMetrics[0] : undefined), period: draft?.period ?? readPeriod(prompt, context.current) };
-    continueRules(target, next, prompt, analysisDataset);
+    void runPi(task ?? startTask(prompt, context), prompt, analysisDataset, context, attachments, skill, undefined, false, progressContext);
   }
 
   function retry() {
     if (!task || question || !active || active.report.detailStatus !== 'error' || jobs.current.has(task.id)) return;
     const report = active.report;
     const previous = findDataset(report.context.datasetId);
-    if (!previous || ((cleanEdition || active.engine === 'pi') && !model)) {
+    if (!previous || !model) {
       const notice = previous ? '请先配置模型，再重试查询。' : '找不到上次查询使用的经营数据。';
       updateTask(task.id, (item) => ({ ...item, notice }));
-    } else if (cleanEdition || active.engine === 'pi') {
-      void runPi(task, `请重新查询${metrics[report.context.metric]}的${dimensions[report.dimension]}明细。`, previous, report.context, [], undefined, report);
-    } else if (!cleanEdition) {
-      const round = startRound(task, report.context);
-      append(task, [{ author: 'user', text: `重试${dimensions[report.dimension]}明细查询` }], { notice: undefined, rounds: saveRound(task.rounds, round) });
-      void runRules(task.id, previous, round, report, '', active.roundId && task.rounds?.find(({ id }) => id === active.roundId)?.registered ? active.roundId : undefined);
+      return;
     }
+    void runPi(task, `请重新查询${metrics[report.context.metric]}的${dimensions[report.dimension]}明细。`, previous, report.context, [], undefined, report);
   }
 
   function recheck() {
-    if (!task || question || !active || jobs.current.has(task.id) || (cleanEdition && !model)) return;
+    if (!task || !model || question || !active || jobs.current.has(task.id)) return;
     const metric = active.report.context.metric;
     const context = { ...baseContext, metric };
     const message = `用当前看板条件重新分析${metrics[metric]}。`;
@@ -384,28 +269,15 @@ export function useAnalysis(dataset: Dataset, baseContext: Context, imports: Dat
       begin(metric, message);
       return;
     }
-    if (model) {
-      void runPi({ ...task, context }, message, dataset, context, [], undefined, undefined, true);
-    } else if (!cleanEdition) {
-      const round = startRound(task, context);
-      append(task, [{ author: 'user', text: message }], { context, draft: undefined, notice: undefined, calls: undefined, rounds: saveRound(task.rounds, round) });
-      void runRules(task.id, dataset, round);
-    }
+    void runPi({ ...task, context }, message, dataset, context, [], undefined, undefined, true);
   }
 
   function recoverEvidence() {
-    if (!task || !active || question || jobs.current.has(task.id)) return;
+    if (!task || !model || !active || question || jobs.current.has(task.id)) return;
     const original = findDataset(active.report.context.datasetId);
     if (!original) return;
     const context = { ...active.report.context, analysisStoreId: storeId };
-    const message = '按原诊断范围重新查数，补齐反馈依据。';
-    if (cleanEdition) {
-      if (model) void runPi(task, message, original, context, [], undefined, undefined, true);
-      return;
-    }
-    const round = startRound(task, context);
-    append(task, [{ author: 'user', text: message }], { notice: undefined, rounds: saveRound(task.rounds, round) });
-    void runRules(task.id, original, round);
+    void runPi(task, '按原诊断范围重新查数，补齐反馈依据。', original, context, [], undefined, undefined, true);
   }
 
   function updateDiagnosis(change: (item: Diagnosis) => Diagnosis) {

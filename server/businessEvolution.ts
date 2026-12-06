@@ -48,6 +48,7 @@ const dateRange = (value: DateRange) => Boolean(value && isDate(value.start) && 
 const isEvidence = (call: Call) => call.id && ['query_metrics', 'query_breakdown'].includes(call.tool) && (call.status === 'ok' || call.status === 'missing');
 
 function toolSummary(call: Call) {
+  if (call.tool === 'query_workbook') return `附件查询 · ${call.input.file} · ${call.input.sheet} · ${JSON.stringify(call.output).slice(0, 360)}`;
   const data = call.output as { current?: unknown; previous?: unknown; rows?: { label: string; current: number; previous: number }[] } | undefined;
   if (call.tool === 'query_metrics') return '两期汇总' + (data?.current ? ` ${JSON.stringify({ 本期: data.current, 对比期: data.previous })}` : '');
   const dimension = call.input.dimension as keyof typeof dimensions;
@@ -151,7 +152,7 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
     if (previous && exact(previous.decision, decision) && exact(previous.context, context)) return previous;
     const ordinal = actionsFor(round.roundId).length + 1;
     const id = `${round.roundId}-action-${ordinal}`;
-    const action: ActionRecord = { id, version: 1, plan: decision.actual, decision, context };
+    const action: ActionRecord = { id, version: 1, plan: decision.actual, decision, context, ...(round.report.workbookAnalysis ? { source: 'workbook' } : {}) };
     db.prepare('INSERT INTO evolution_actions VALUES (?, ?, ?, ?)').run(id, round.roundId, ordinal, JSON.stringify(action));
     db.prepare('INSERT INTO evolution_action_revisions VALUES (?, ?, ?)').run(id, action.version, JSON.stringify(action));
     recordUses(round.taskId, round.roundId, round.context.semanticContextId!, 'action', id, decision.candidates);
@@ -165,8 +166,10 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
         if (existing.taskId !== taskId) fail('分析轮次已被其他任务使用。', 409);
         return;
       }
-      const calls = report.calls.filter((call) => call.input.semanticContextId === report.context.semanticContextId && (isEvidence(call) || call.status === 'error'))
+      const calls = report.calls.filter((call) => report.workbookAnalysis ? call.tool === 'query_workbook' && call.status === 'ok'
+        : call.input.semanticContextId === report.context.semanticContextId && (isEvidence(call) || call.status === 'error'))
         .map((call) => {
+          if (report.workbookAnalysis) return { ...call, output: { excerpt: JSON.stringify(call.output ?? {}).slice(0, 1200) } };
           const { daily: _daily, rows, ...output } = (call.output ?? {}) as Record<string, unknown>;
           return { ...call, output: { ...output, ...(Array.isArray(rows) ? { rows: rows.slice(0, 40) } : {}) } };
         });
@@ -227,7 +230,7 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
       return { content: { ...content, note: ownerNote }, evidence: [
         ...(ownerConfirmed ? ['效果来源 · 店主确认有效' + (review ? '' : ' · 暂无指标回看')] : []),
         ...(action.progressId ? ['原分析 · ' + round.title + ' · ' + round.finding.title + '。' + round.finding.body,
-          ...round.report.calls.filter(isEvidence).slice(-3).map(toolSummary)] : []),
+          ...round.report.calls.filter((call) => isEvidence(call) || round.report.workbookAnalysis && call.tool === 'query_workbook').slice(-3).map(toolSummary)] : []),
         `执行 ${action.executedOn} · ${action.plan.title}`,
         ...(review ? [`回看 ${review.metricVersion} · ${JSON.stringify({ metric: review.metric, baseline: review.baseline, observation: review.observation, target: review.target, direction: review.direction, side: review.side, evaluation: review.evaluation }).slice(0, 1700)}`] : []),
         ...(ownerNote ? [`店主反馈 · ${ownerNote}`] : []),

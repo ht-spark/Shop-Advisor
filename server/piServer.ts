@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import type { Plugin } from 'vite';
 import { createAgentSession, createCodemodeExtension, createMcpExtension, createToolSearchExtension, DefaultResourceLoader, defineTool, getAgentDir, ModelRuntime, SessionManager, SettingsManager, type AgentSession, type Skill } from '@earendil-works/pi-coding-agent';
 import { arr, int, lit, num, obj, opt, str, union } from '@earendil-works/pi-schema';
+import { Lexer, type Tokens } from 'marked';
 import { describeInsight, type Call, type Confirmation, type Report } from '../src/demo';
 import type { OwnerEvidence, RecallCandidate } from '../src/evolution';
 import { dateCount, dimensionKeys, formatRange, isComparable, isDate, lastCompleteDate, makeContext, metricKeys, queryBreakdown, queryMetrics, type Context, type Dataset, type DetailRow, type Dimension, type Summary } from '../src/orders';
@@ -54,7 +55,7 @@ const dataDashboardPrompt = [
 const toolLabels = { query_metrics: '周期指标查询', query_breakdown: '明细查询', read_business_context: '读取业务信息', propose_memory: '提议保存记忆', query_workbook: '查询上传的工作表', propose_action: '记录试做方案' } as const;
 const askUser = 'ask_user';
 const shopToolNames = [...Object.keys(toolLabels).filter((tool) => tool !== 'query_workbook'), askUser];
-const workbookToolNames = ['query_workbook', askUser];
+const workbookToolNames = ['query_workbook', 'propose_action', askUser];
 const applyAttachmentExperienceName = 'apply_attachment_experience';
 const allToolNames = [...shopToolNames, 'query_workbook', applyAttachmentExperienceName, skillReadName, webSearchName, delegationTool, evidenceTool];
 const evidenceTools = new Set<string>(delegatedToolNames);
@@ -84,7 +85,7 @@ const workbookAnalysisPrompt = [
 ].join('\n');
 type WorkbookSource = WorkbookAttachment & { upload: UploadedWorkbook; book?: Awaited<ReturnType<typeof readWorkbook>> };
 type VerifiedFeedback = { context: Context; owner: OwnerEvidence; id: string; version: number; roundId: string };
-type Run = { proposedAction?: Report['proposedAction']; diagnosisEvidenceId?: string; memories?: MemoryReference[]; taskId: string; roundId?: string; priorAction?: { context: Context; reason: Confirmation }; verifiedFeedback?: VerifiedFeedback; semantics: BusinessSemantics; expression: string; scopeExpression?: string; intent?: Intent; explicit: boolean; snapshot?: SemanticSnapshot; attachmentExperience?: { snapshot: SemanticSnapshot; candidates: RecallCandidate[] }; dataset: Dataset; base: Context; lockedScope?: Context; skill?: Skill; workbooks?: WorkbookSource[]; context?: Context; summary?: Summary; dimension?: Dimension; rows: DetailRow[]; detailStatus: Call['status']; calls: Call[]; attempted: boolean; clarification?: Clarification; deferredCalls: Set<string>; breakdownScopes: Set<string>; retry?: Call };
+type Run = { proposedAction?: Report['proposedAction']; diagnosisEvidenceId?: string; memories?: MemoryReference[]; taskId: string; roundId?: string; priorAction?: { context: Context; reason: Confirmation }; verifiedFeedback?: VerifiedFeedback; semantics: BusinessSemantics; expression: string; scopeExpression?: string; intent?: Intent; explicit: boolean; snapshot?: SemanticSnapshot; attachmentExperience?: { snapshot: SemanticSnapshot; candidates: RecallCandidate[] }; dataset: Dataset; base: Context; lockedScope?: Context; skill?: Skill; workbooks?: WorkbookSource[]; workbookQueries?: Call[]; context?: Context; summary?: Summary; dimension?: Dimension; rows: DetailRow[]; detailStatus: Call['status']; calls: Call[]; attempted: boolean; clarification?: Clarification; deferredCalls: Set<string>; breakdownScopes: Set<string>; retry?: Call };
 type AnalysisRun = Run & { traceIds: Map<string, string>; evidence: Map<string, Call>;
   delegatedReports: Map<string, { context: Context; summary: Summary; detailStatus: Call['status']; snapshot?: SemanticSnapshot; rows: DetailRow[]; dimension?: Dimension }>; delegation?: DelegationRun };
 type Chat = { session: AgentSession; state: { run?: Run; analysisRun?: AnalysisRun; templateContext?: string }; modelVersion: string; skillsRevision: number; reasoningEnabled: boolean; datasetId: string; storeId?: string; taskId?: string; workbooks?: WorkbookAttachment[]; webSearchEnabled?: boolean };
@@ -241,7 +242,7 @@ function shopTools(state: Chat['state']) {
     },
   }), defineTool({
     name: 'propose_action', label: toolLabels.propose_action,
-    description: '需给出行动时记录可执行方案。原因或可行性待核实时选先核查；本店证据和可行条件支持时选小范围试做。针对特定渠道或时段试做前，先在相同范围内查数，便于后续使用同口径回看。',
+    description: '需给出行动时记录可执行方案。原因或可行性待核实时选先核查。本店证据和可行条件支持时选小范围试做。此工具仅保存建议，店主需在页面确认才开始跟踪。',
     parameters: obj({ type: union([lit('先核查'), lit('小范围试做')]),
       title: str({ minLength: 1, maxLength: 100 }), reason: str({ minLength: 1, maxLength: 300 }),
       detail: str({ minLength: 1, maxLength: 1000 }), scope: str({ minLength: 1, maxLength: 200 }),
@@ -250,12 +251,15 @@ function shopTools(state: Chat['state']) {
     async execute(_id, plan: Required<NonNullable<Report['proposedAction']>>) {
       const run = current();
       if (run.intent?.recommendAction === false) return result('missing', { message: '本轮只需要交付查数或诊断结果。' });
-      if (!run.summary || (plan.type === '小范围试做' && (!isComparable(run.summary) || run.detailStatus !== 'ok'))) {
+      if (run.workbooks?.length && !run.workbookQueries?.length) {
+        return result('missing', { message: '请先取得本轮工作表的查询结果，再记录行动建议。' });
+      }
+      if (!run.workbooks?.length && (!run.summary || (plan.type === '小范围试做' && (!isComparable(run.summary) || run.detailStatus !== 'ok')))) {
         return result('missing', { message: '请根据本轮查到的数据核对条件，具备可比明细后再提出试做。' });
       }
       if (Object.values(plan).some((value) => !value.trim())) return result('missing', { message: '请补齐行动依据、范围、做法、回看指标和停止条件。' });
       run.proposedAction = plan;
-      return result('ok', run.proposedAction);
+      return result('ok', { ...plan, trackingStatus: '待店主在页面确认' });
     },
   }), clarificationTool((question) => { current().clarification = question; })];
 }
@@ -312,6 +316,14 @@ function priorReason(run: Run, report: Report) {
 }
 
 function getReport(run: Run): Report | undefined {
+  if (run.workbooks?.length) {
+    if (!run.proposedAction || !run.snapshot?.id || !run.workbookQueries?.length) return;
+    const { context } = run.snapshot;
+    const summary = queryMetrics({ ...run.dataset, orders: [], completeDates: [] }, context);
+    return { context, summary, dimension: 'day', detailStatus: 'ok', calls: run.calls, workbookAnalysis: true,
+      insight: { title: '附件分析', body: run.proposedAction.reason ?? run.proposedAction.detail }, proposedAction: run.proposedAction,
+      semantics: { ...run.snapshot, available: [], memories: run.memories ?? run.snapshot.memories } };
+  }
   if (!run.context || !run.summary) return;
   const dimension = run.dimension ?? selectDimension(run.context, run.summary);
   const insight = run.detailStatus === 'error' ? { title: '周期指标已查到', body: '明细查询超时，可以重试。' }
@@ -743,8 +755,11 @@ const assistantPrompt = [
   '已有门店需要改名称或时区时，在 draft_business_background 的 storeDetails 提交相关字段，保留未提及的字段。新建门店的名称、时区和数据范围已在界面锁定。',
   'slot 必填标准时段 target 和起止时刻。channel/product 的 alias 是原称呼，target 是标准名称。日期 YYYY-MM-DD，时刻 HH:mm。',
   '检查现有条目、缺失和冲突。只提交有来源的候选条目。资料与口述冲突时，用多个来源保留不同原文，questions 写待确认项，使用 ask_user 提问。缺关键字段时留空、写入 questions 并澄清；不要推测事实、指标定义、日期或时段。先提交可整理的条目，再单独调用 ask_user。补充后只提交受影响的条目，沿用之前的名称，并引用相关原文。',
-  '文档先调用 read_attachment，Excel 用 query_workbook 查看有关表格后才能引用，来自口述的出处引用 id 为提供的消息编号，来自文件的出处使用提供的资料编号。引用 excerpt 写可在对应资料找到的简短原文，图片写可见的具体内容。若有截取或读取失败，说明缺失的部分。',
+  '资料目录已有正文时可以直接引用该资料编号，其余文档先调用 read_attachment。引用 Excel 前先用 query_workbook 查表。文档优先使用读取结果返回的 id，Excel 使用工作簿编号，口述使用消息编号。excerpt 复制一段短原文，表格可以直接复制一个单元格。每批最多提交 12 项，已接受的条目无需重交；草稿提交成功后，只有待补充的关键信息才继续追问。若有截取或读取失败，说明缺失的部分。',
 ].join('\n');
+
+const assistantIdleTimeout = 45_000;
+const assistantMaxDuration = 90_000;
 
 async function globalAssistant(client: Client, clientId: string, input: AssistantRequest, config: StoredModel | undefined,
   response: ServerResponse, getSemantics: () => BusinessSemantics, duration: number, guide: ReadonlyMap<string, string>) {
@@ -777,8 +792,19 @@ async function globalAssistant(client: Client, clientId: string, input: Assistan
   let validationMessage = '';
   let usedHelp = false;
   let attemptedFill = false;
-  const abort = () => { void session?.abort().catch(() => {}); };
-  const timer = setTimeout(() => { timedOut = true; abort(); }, duration);
+  let stopWaiting!: () => void;
+  const stopped = new Promise<void>((resolve) => { stopWaiting = resolve; });
+  const abort = () => {
+    stopWaiting();
+    void session?.abort().catch(() => {});
+  };
+  const timeout = () => { timedOut = true; abort(); };
+  const timer = setTimeout(timeout, duration);
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const resetIdleTimer = () => {
+    clearTimeout(idleTimer);
+    idleTimer = setTimeout(timeout, Math.min(duration, assistantIdleTimeout));
+  };
   response.once('close', abort);
   try {
     const semantics = canFill && input.target ? getSemantics() : undefined;
@@ -796,7 +822,7 @@ async function globalAssistant(client: Client, clientId: string, input: Assistan
     for (const message of [...history, { id: input.messageId, author: 'user', text: input.prompt }]) {
       if (message.author === 'user') available.set(message.id, { messageId: message.id, label: '店主说明', text: message.text, visible: true });
     }
-    const documents = new Map<string, { text: string; truncated?: boolean; unreadPages?: number[] }>();
+    const documents = new Map<string, { text: string; truncated?: boolean; unreadPages?: number[]; excerpts: string[] }>();
     const images: { type: 'image'; mimeType: string; data: string }[] = [];
     const workbooks: WorkbookSource[] = [];
     const continueReading = expectsFill || (Boolean(input.draftId) && !asksAssistantHow(input.prompt));
@@ -809,9 +835,13 @@ async function globalAssistant(client: Client, clientId: string, input: Assistan
       const ref = randomUUID();
       const origin = { label: file.name, messageId };
       if ('text' in file && typeof file.text === 'string' && Buffer.byteLength(file.text) <= attachmentTextLimit && file.text.trim()) {
-        documents.set(ref, file);
-        available.set(ref, origin);
-        catalog.push({ id: ref, name: file.name, type: 'document' });
+        // Aligned Markdown tables can contain more padding than actual content.
+        const markdown = expectsFill && /\.md$/i.test(file.name) && !file.truncated && !file.unreadPages?.length
+          ? file.text.replace(/^[ \t]*\|[^\r\n]*$/gm, (row) => row.replace(/[ \t]{2,}/g, ' ')) : undefined;
+        const inline = markdown !== undefined && markdown.length <= 4000;
+        documents.set(ref, { ...file, excerpts: inline ? [ref] : [] });
+        available.set(ref, inline ? { ...origin, text: file.text, visible: true, location: '文档正文' } : origin);
+        catalog.push({ id: ref, name: file.name, type: 'document', ...(inline ? { details: { text: markdown } } : {}) });
         if (file.truncated) emit({ type: 'notice', message: `${file.name} 的内容已截取。缺少的部分可分开上传。` });
         if (file.unreadPages?.length) emit({ type: 'notice', message: `${file.name} 部分页面无可提取文字（第 ${file.unreadPages.join('、')} 页）。可补传相应页面或手工补充。` });
       } else if ('workbookId' in file && typeof file.workbookId === 'string') {
@@ -856,6 +886,7 @@ async function globalAssistant(client: Client, clientId: string, input: Assistan
         const excerptId = randomUUID();
         const priorPage = file.text.slice(0, offset + 1).match(/\[第 \d+ 页\]/g)?.at(-1);
         available.set(excerptId, { ...source, text, visible: true, location: priorPage ?? `文档字符 ${offset + 1}–${end}` });
+        if (text) file.excerpts.push(excerptId);
         return result(text ? 'ok' : 'missing', { id: excerptId, name: source.label, text, truncated: file.truncated, nextOffset: end < file.text.length ? end : undefined });
       },
     });
@@ -884,17 +915,28 @@ async function globalAssistant(client: Client, clientId: string, input: Assistan
     const openQuestions = opt(arr(short, { maxItems: 6 }));
     type Reference = { id: string; excerpt: string };
     function cite({ id, excerpt }: Reference): AssistantSource {
-      const source = available.get(id);
       const literal = excerpt.trim();
       const condensed = (value: string) => value.replace(/\s+/g, '');
-      const found = (text: string) => condensed(text).includes(condensed(literal));
+      const quote = condensed(literal);
+      const found = (text: string) => condensed(text).includes(quote);
+      const sourceIds = documents.get(id)?.excerpts ?? [id];
+      const source = sourceIds.map((key) => available.get(key)).find((item) => {
+        if (!item?.visible || !literal) return false;
+        if (item.text === undefined) return true;
+        if (found(item.text)) return true;
+        return /\.md$/i.test(item.label) && Lexer.lex(item.text, { gfm: true })
+          .filter((token): token is Tokens.Table => token.type === 'table')
+          .some(({ header, rows }) => [header, ...rows].some((row) => found(row.map((cell) => cell.text).join(' '))));
+      });
       const sheet = workbookReads.get(id)?.find((read) => found(read.text));
-      if (!source || !literal || (!sheet && (!source.visible || (source.text !== undefined && !found(source.text))))) {
-        throw new Error('找不到所引原文，请先读取对应资料并引用其中的实际内容。');
+      const origin = source ?? (literal && sheet ? available.get(id) : undefined);
+      if (!origin) {
+        const label = available.get(id)?.label;
+        throw new Error(`找不到所引原文${label ? '（' + label + '）' : ''}。请使用读取结果返回的编号，并复制其中的一段原文。`);
       }
-      const offset = source.text?.indexOf(literal) ?? -1;
-      const page = offset >= 0 ? source.text?.slice(0, offset).match(/\[第 \d+ 页\]/g)?.at(-1) : undefined;
-      return { sessionId: input.sessionId, messageId: source.messageId, label: source.label, excerpt: literal, location: sheet?.location ?? page ?? source.location };
+      const offset = origin.text?.indexOf(literal) ?? -1;
+      const page = offset >= 0 ? origin.text?.slice(0, offset).match(/\[第 \d+ 页\]/g)?.at(-1) : undefined;
+      return { sessionId: input.sessionId, messageId: origin.messageId, label: origin.label, excerpt: literal, location: sheet?.location ?? page ?? origin.location };
     }
     const questionsOf = (questions?: string[]) => questions?.map((value) => value.trim()).filter(Boolean);
     const propose = defineTool({ name: 'draft_business_background', label: '整理填写草稿', description: '提交有出处的候选变更。返回已有条目、冲突和缺失项。草稿需由店主确认。',
@@ -927,6 +969,7 @@ async function globalAssistant(client: Client, clientId: string, input: Assistan
           draft = semantics.assistant.propose(clientId, input.sessionId, target.target, proposals, draft?.id ?? input.draftId,
             storeDetails && { ...storeDetails, questions: questionsOf(storeDetails.questions), sources: storeDetails.sources.map(cite) });
           validationMessage = '';
+          emit({ type: 'draft', draft });
           const storeChange = draft.storeFill && { name: draft.storeFill.name, timeZone: draft.storeFill.timeZone, issue: draft.storeFill.issue, questions: draft.storeFill.questions, unchanged: draft.storeFill.unchanged };
           return result('ok', { storeChange, items: draft.items.map(({ input, current, issue, questions, unchanged }) => ({ title: input.title, current: current?.title, issue, questions, unchanged })) });
         } catch (error) {
@@ -938,10 +981,18 @@ async function globalAssistant(client: Client, clientId: string, input: Assistan
     const tools = [searchTool, ...(canFill ? [readStore, readDocument, workbook, propose, clarificationTool((value) => { question = value; })] : [])];
     const thinkingLevel = input.thinkingLevel && supportsThinkingLevel(config, input.thinkingLevel) ? input.thinkingLevel : config.thinkingLevel;
     ({ session } = await newChat(client, '', { ...config, thinkingLevel }, history, duration, undefined, undefined, assistantPrompt, { tools, waiting: () => Boolean(question) }));
-    if (response.destroyed || timedOut) return;
+    if (response.destroyed) return;
+    if (timedOut) {
+      if (expectsFill) emit({ type: 'error', message: '等待模型响应超时，可以重试。' });
+      else fallback();
+      return;
+    }
     let answer = '';
     let failure = false;
+    emit({ type: 'progress', stage: 'thinking' });
+    resetIdleTimer();
     const unsubscribe = session.subscribe((event) => {
+      resetIdleTimer();
       if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
         const delta = event.assistantMessageEvent.delta;
         answer += delta;
@@ -952,9 +1003,14 @@ async function globalAssistant(client: Client, clientId: string, input: Assistan
         && (!Array.isArray(event.message.content) || event.message.content.filter((item) => item.type === 'image').length < images.length)) {
         for (const { id, type } of catalog) if (type === 'image') available.delete(id);
         emit({ type: 'notice', message: '有图片未能读取，请重新导出为 PNG 或 JPEG 再试。' });
-      } else if (event.type === 'tool_execution_start' && event.toolName === 'query_workbook') emit({ type: 'reading' });
-      else if (event.type === 'tool_execution_end' && event.toolName === 'query_workbook' && event.isError) {
-        emit({ type: 'notice', message: '有工作表读取失败。可重试、重新上传或补充文字。' });
+      } else if (event.type === 'tool_execution_start') {
+        if (event.toolName === 'draft_business_background') emit({ type: 'progress', stage: 'drafting' });
+        if (event.toolName === 'query_workbook') emit({ type: 'reading' });
+      } else if (event.type === 'tool_execution_end') {
+        if (event.toolName === 'query_workbook' && event.isError) {
+          emit({ type: 'notice', message: '有工作表读取失败。可重试、重新上传或补充文字。' });
+        }
+        emit({ type: 'progress', stage: 'thinking' });
       }
     });
     try {
@@ -968,23 +1024,24 @@ async function globalAssistant(client: Client, clientId: string, input: Assistan
       const today = new Intl.DateTimeFormat('sv-SE', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format();
       const candidate = input.draftId && target ? semantics?.assistant.state(clientId, input.sessionId).draft : undefined;
       const priorDraft = candidate?.id === input.draftId ? candidate : undefined;
-      await session.prompt(JSON.stringify({ mode: input.mode, current: { id: input.messageId, text: input.prompt }, context,
+      const completion = session.prompt(JSON.stringify({ mode: input.mode, current: { id: input.messageId, text: input.prompt }, context,
         clarificationId: input.clarificationId, help, target: modelTarget, today, standardSlots: canFill ? timeSlots : undefined, catalog,
         priorStatements: canFill ? history.filter(({ author }) => author === 'user').slice(-12) : undefined,
         currentDraft: priorDraft && { items: priorDraft.items.map(({ input, questions, issue }) => ({ input, questions, issue })),
           storeDetails: priorDraft.storeFill && { name: priorDraft.storeFill.name, timeZone: priorDraft.storeFill.timeZone, questions: priorDraft.storeFill.questions, issue: priorDraft.storeFill.issue } },
       }), { source: 'rpc', images, expandPromptTemplates: false });
+      await Promise.race([completion, stopped]);
       if (response.destroyed) return;
       const filling = input.mode === 'fill' || attemptedFill || Boolean(draft || question || input.clarificationId) || (expectsFill && !usedHelp);
       if (filling && !target && !question) emit({ type: 'error', message: targetIssue });
       else if (!filling && (timedOut || failure || !answer.trim())) fallback();
       else if (!filling) {
         emit({ type: 'done', mode: 'help', help: [...links].slice(0, 4) });
-      } else if (timedOut || failure || (!answer.trim() && !question && !draft)) {
+      } else if (timedOut || failure || (!question && !draft)) {
         if (draft) {
           emit({ type: 'notice', message: '回复中断，已整理的草稿可继续核对。' });
           emit({ type: 'done', mode: 'fill', draft, question });
-        } else emit({ type: 'error', message: timedOut ? '整理超时，可重试。' : validationMessage || '本轮未能整理资料，请检查模型设置或重试。' });
+        } else emit({ type: 'error', message: timedOut ? '等待模型响应超时，可以用原问题和附件重试。' : validationMessage || '本轮未能整理资料，请检查模型设置或重试。' });
       } else {
         if (validationMessage) emit({ type: 'notice', message: validationMessage });
         emit({ type: 'done', mode: 'fill', draft, question, help: usedHelp ? [...links].slice(0, 4) : undefined });
@@ -995,6 +1052,7 @@ async function globalAssistant(client: Client, clientId: string, input: Assistan
     else fallback();
   } finally {
     clearTimeout(timer);
+    clearTimeout(idleTimer);
     response.off('close', abort);
     session?.dispose();
     response.end();
@@ -1236,6 +1294,7 @@ async function chat(client: Client, input: ChatInput, config: StoredModel, respo
         requested: details?.input ? input.input : undefined, experience: details?.experience, recallChecked: details?.recallChecked, retryOf: details?.retryOf,
         status: event.isError ? 'error' : details?.status ?? 'ok',
         output: skillOutput ?? details?.output ?? event.result?.content.map((item: { type: string; mimeType?: string }) => item.type === 'image' ? { type: 'image', mimeType: item.mimeType } : item) };
+      if (call.tool === 'query_workbook' && call.status === 'ok') (run.workbookQueries ??= []).push(call);
       if (evidenceTools.has(tool)) run.evidence.set(input.id, call);
       trace(call, run, emit);
     }
@@ -1393,7 +1452,8 @@ async function chat(client: Client, input: ChatInput, config: StoredModel, respo
     const extension = slashName && entry.session.extensionRunner.getCommand(slashName);
     const template = slashName && entry.session.promptTemplates.some(({ name }) => name === slashName);
     const handoff = run.intent ? '\n本轮意图交接（查询日期以已核对的本轮范围为准）：' + JSON.stringify({ ...run.intent, validatedScope: queryScope(readContext.context) }) : '';
-    const extraContext = sourceContext + handoff + resumeContext + skillHint + (trackedContext ? '\n店主选择的行动跟踪记录：\n' + trackedContext : '')
+    const trackingHint = '\n给出具体可执行的试做、核查或指标跟踪方案时，调用 propose_action 记录方案；店主明确只需要查数或诊断时按意图交接处理。工具保存建议后，提示店主使用页面按钮开始跟踪。只有已在进度监控的记录才描述为已开始跟踪。Excel 分析以本轮实际返回的查表结果作为行动依据。';
+    const extraContext = sourceContext + handoff + resumeContext + trackingHint + skillHint + (trackedContext ? '\n店主选择的行动跟踪记录：\n' + trackedContext : '')
       + (documents.length ? '\n本条消息附件：' + JSON.stringify(documents) : '');
     if (template && !extension) entry.state.templateContext = extraContext.trim();
     else if (!extension) promptText += (/^\/skill:[^\s]+$/.test(promptText) ? ' ' : '') + '\n' + extraContext;
@@ -1434,7 +1494,10 @@ async function chat(client: Client, input: ChatInput, config: StoredModel, respo
       if (!streamed && !handledCommand && !run.calls.slice(input.resume?.calls.length ?? 0).some(({ tool }) => tool !== intentTool) && !outputLimited) {
         throw new Error('模型没有返回可显示的内容。');
       }
-      if (report && input.roundId) semantics.evolution.registerRound(input.taskId, input.roundId, input.prompt, report, priorReason(run, report), config.id);
+      if (report && input.roundId) {
+        const storedReport = report.workbookAnalysis ? { ...report, calls: run.workbookQueries ?? [] } : report;
+        semantics.evolution.registerRound(input.taskId, input.roundId, input.prompt, storedReport, priorReason(run, report), config.id);
+      }
       const incompleteDelegation = run.calls.slice(input.resume?.calls.length ?? 0).some(({ tool, status }) => tool === subtaskTrace && status !== 'ok');
       emit({ type: 'done', ...memoryRecord, report, ...(partial || incompleteDelegation ? { partial: true } : {}) });
     }
@@ -1767,7 +1830,7 @@ export function createPiHandler(desktopToken?: string, projectRoot?: string, use
           let config: StoredModel | undefined;
           if (body?.modelId) config = await models.read(body.modelId).catch(() => undefined);
           const guide = guideSections(await readFile(guideFile, 'utf8'));
-          return await withStore(body.target?.storeId, () => globalAssistant(client, id, body, config, response, semantics, Math.min(timeouts.standard, 3 * minuteMs), guide));
+          return await withStore(body.target?.storeId, () => globalAssistant(client, id, body, config, response, semantics, Math.min(timeouts.standard, assistantMaxDuration), guide));
         } finally { client.running.delete(key); }
       }
       if (action === 'skill') {

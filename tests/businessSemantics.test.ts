@@ -595,15 +595,16 @@ async function orchestrationService(t: TestContext, model: (payload: MockModelIn
   const modelId = models.find((entry: { endpoint: string }) => entry.endpoint === endpoint).id;
   const body = (dataset: Dataset) => ({ id: randomUUID(), taskId: randomUUID(), modelId, dataset, context: makeContext(dataset, 7, 'revenue'), attachments: [] });
   const chat = async (input: object) => {
-    const response = await post('pi/chat', { ...input, roundId: randomUUID() });
+    const roundId = randomUUID();
+    const response = await post('pi/chat', { ...input, roundId });
     const text = await response.text();
     assert.ok(response.ok, text);
     const events: PiEvent[] = text.trim().split('\n').map((line) => JSON.parse(line));
     const done = events.at(-1);
     assert.ok(done?.type === 'done', text);
-    return { events, done, calls: events.flatMap((event) => event.type === 'call' ? [event.call] : []) };
+    return { events, done, roundId, calls: events.flatMap((event) => event.type === 'call' ? [event.call] : []) };
   };
-  return { body, chat, post };
+  return { body, chat, post, root };
 }
 
 test('意图子智能体先澄清，再按回复续办，诊断类追问沿用日期且不生成行动卡', async (t) => {
@@ -708,7 +709,7 @@ test('主助手动态并行派发临时角色，保留失败分支并串行复�
   let selectedEvidence = '';
   let sequential = false;
   let differentScopeEvidence = '';
-  const { body, chat } = await orchestrationService(t, async (payload, response) => {
+  const { body, chat, post } = await orchestrationService(t, async (payload, response) => {
     if (mockIntent(payload, response, { goal: '从当前经营数据中寻找改进机会', deliverable: '查证变化并安排具体核查' })) return;
     const user = lastUserText(payload);
     const last = payload.messages.at(-1);
@@ -779,7 +780,8 @@ test('主助手动态并行派发临时角色，保留失败分支并串行复�
     }
     mockReply(response, '门店少了 92 单，建议先核对接单记录。独立覆盖复核暂未完成。');
   });
-  const result = await chat({ ...body(demoDataset('channel')), explicit: true, prompt: '仅主助手收到的原始指令：看看目前还有哪些改进机会。' });
+  const input = body(demoDataset('channel'));
+  const result = await chat({ ...input, explicit: true, prompt: '仅主助手收到的原始指令：看看目前还有哪些改进机会。' });
   assert.deepEqual(firstBatch, new Set([queryRole, failedRole]));
   assert.ok(sequential);
   assert.deepEqual(result.calls.filter(({ tool }) => tool === 'analysis_subtask').map(({ label, status }) => [label, status]).sort(),
@@ -796,6 +798,13 @@ test('主助手动态并行派发临时角色，保留失败分支并串行复�
   assert.equal(result.done.report?.proposedAction?.scope, '本次两期的门店渠道');
   assert.match(result.done.report?.insight.title ?? '', /92 单/);
   assert.equal(result.done.partial, true);
+  const identity = { storeId: result.done.report?.context.storeId, taskId: input.taskId, roundId: result.roundId };
+  const { value: round } = await (await post('semantics/evolution-round', identity)).json();
+  assert.equal(round.actions[0].plan.type, '先核查');
+  const start = await post('semantics/progress-start', { ...identity, actionId: round.actions[0].id });
+  assert.ok(start.ok, await start.clone().text());
+  const { value: progress } = await start.json();
+  assert.equal(progress.versions[0].action.plan.title, '核对门店渠道的接单记录');
 });
 
 test('同一个营业额问题按实际数据分流，缺少字段时不把明细当成零值', async (t) => {
@@ -1279,7 +1288,7 @@ test('智能看板逐阶段生成，接收图片并拦截缺少维度的方案',
   assert.equal(requests, 4);
 });
 
-test('输入框上传 Excel 时召回同店已启用经验，并记录实际采纳', async (t) => {
+test('输入框上传 Excel 时召回同店经验，并可确认行动加入进度监控', async (t) => {
   const root = await testDirectory(t);
   const db = createSemantics(join(root, '.shop-advisor', 'business-semantics.sqlite'));
   const store = db.saveStore({ name: '附件分析门店', scope: 'business', timeZone: 'Asia/Shanghai' });
@@ -1310,6 +1319,9 @@ test('输入框上传 Excel 时召回同店已启用经验，并记录实际采�
       { name: 'apply_attachment_experience', args: { experienceId: known.id, reason: '根据历史查数方法，先按渠道比较营收。' } },
       { name: 'query_workbook', args: { workbookId, sheet: '分渠道营收', headerRow: 1, sumColumns: ['C', 'D'], groupBy: ['A', 'B'] } },
       { name: 'apply_attachment_experience', args: { experienceId: action.id, reason: '外卖营收下降，且接单状态为已暂停，参考此前恢复接单的做法。' } },
+      { name: 'propose_action', args: { type: '小范围试做', title: '试做恢复外卖接单', detail: '恢复正常接单三天，记录外卖营收。',
+        reason: '附件显示接单暂停，外卖营收从 100 元降到 40 元。', scope: '本店外卖渠道', when: '三天后', watch: '外卖营收',
+        stopCondition: '出餐跟不上时停止试做。' } },
       '附件显示外卖营收下降，建议恢复接单。',
     ];
     response.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -1342,12 +1354,27 @@ test('输入框上传 Excel 时召回同店已启用经验，并记录实际采�
   assert.doesNotMatch(initialPrompt, /已停用经验标识|其他门店经验标识/);
   const calls = events.flatMap((event) => event.type === 'call' ? [event.call] : []);
   assert.deepEqual(calls.map(({ tool, status }) => [tool, status]), [['understand_intent', 'ok'], ['recall_attachment_experience', 'ok'], ['apply_attachment_experience', 'missing'],
-    ['apply_attachment_experience', 'ok'], ['query_workbook', 'ok'], ['apply_attachment_experience', 'ok']]);
+    ['apply_attachment_experience', 'ok'], ['query_workbook', 'ok'], ['apply_attachment_experience', 'ok'], ['propose_action', 'ok']]);
   assert.deepEqual(calls[4].input.groupBy, ['A', 'B']);
   const output = calls[4].output as { groups: { keys: string[]; sums: number[] }[] };
   assert.deepEqual(output.groups.map(({ keys, sums }) => ({ keys, sums })), [{ keys: ['外卖', '已暂停'], sums: [40, 100] }]);
   const { value: uses } = await (await post('semantics/experience-uses', { storeId: store.id, id: action.id })).json();
   assert.ok(uses.some((use: { roundId: string; status: string }) => use.roundId === roundId && use.status === 'adopted'));
+  const done = events.at(-1);
+  assert.ok(done?.type === 'done' && done.report?.workbookAnalysis);
+  assert.equal((await (await post('semantics/progress-list', { storeId: store.id })).json()).value.length, 0);
+  const { value: saved } = await (await post('semantics/evolution-round', { storeId: store.id, taskId, roundId })).json();
+  assert.equal(saved.actions[0].plan.title, '试做恢复外卖接单');
+  const start = await post('semantics/progress-start', { storeId: store.id, taskId, roundId, actionId: saved.actions[0].id });
+  assert.equal(start.status, 200);
+  const { value: progress } = await start.json();
+  const confirmed = await post('semantics/progress-confirm', { storeId: store.id, id: progress.id, actionId: progress.activeId, method: 'owner' });
+  assert.equal(confirmed.status, 200);
+  const { value: record } = await confirmed.json();
+  assert.equal(record.versions[0].outcome.state, 'published');
+  const { value: workspace } = await (await post('semantics/workspace', { storeId: store.id, scope: 'business', view: 'experience' })).json();
+  const published = workspace.entries.find(({ id }: { id: string }) => id === record.versions[0].outcome.entryId);
+  assert.ok(published.source.evidence.some((item: string) => item.includes('附件查询') && item.includes('分渠道营收')));
 });
 
 test('Excel 查表期限到达后，以已返回的证据继续生成结论', async (t) => {
@@ -1839,6 +1866,7 @@ test('全局助手自动处理填写与功能问答，保留草稿直至删除�
   for (const { id, title } of assistantHelp) assert.ok(guideArticle(id, sections)?.content, `${title}缺少手册章节`);
   let turns = 0;
   let excerptId = '';
+  let markdownStep = 0;
   const model = await listen(createServer(async (request, response) => {
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk);
@@ -1847,10 +1875,39 @@ test('全局助手自动处理填写与功能问答，保留草稿直至删除�
       ['ask_user', 'draft_business_background', 'query_workbook', 'read_attachment', 'read_store_background', 'search_help']);
     const userContent = body.messages.findLast(({ role }: { role: string }) => role === 'user').content;
     const user = JSON.parse(typeof userContent === 'string' ? userContent : userContent.find(({ type }: { type: string }) => type === 'text').text);
-    turns += 1;
     let content: ToolRequest | string;
     assert.equal(user.mode, 'auto');
-    if (turns === 1) {
+    if (user.current.text === '直接整理简短档案') {
+      const data = user.catalog[0];
+      assert.match(data.details.text, /平峰 2 人，高峰 3 人/);
+      const toolResult = body.messages.findLast(({ role }: { role: string }) => role === 'tool');
+      content = toolResult ? '已整理草稿。' : { name: 'draft_business_background', args: { items: [
+        { kind: 'constraint', title: '在岗人数', description: '平峰 2 人，高峰 3 人', sources: [{ id: data.id, excerpt: '平峰 2 人，高峰 3 人' }] },
+      ] } };
+    } else if (user.current.text === '根据信息，填写业务背景') {
+      const documentId = user.catalog[0].id;
+      const toolResult = body.messages.findLast(({ role }: { role: string }) => role === 'tool')?.content;
+      const payload = toolResult && JSON.parse(typeof toolResult === 'string' ? toolResult : toolResult[0].text);
+      const citeConstraint = (excerpt: string): ToolRequest => ({ name: 'draft_business_background', args: { items: [
+        { kind: 'constraint', title: '在岗人数', description: '平峰 2 人，高峰 3 人', sources: [{ id: documentId, excerpt }] },
+      ] } });
+      markdownStep++;
+      if (markdownStep === 1) {
+        content = citeConstraint('在岗人数 平峰 2 人，高峰 3 人');
+      } else if (markdownStep === 2) {
+        assert.match(payload.message, /找不到所引原文/);
+        content = { name: 'read_attachment', args: { id: documentId } };
+      } else if (markdownStep === 3) {
+        assert.match(payload.text, /平峰 2 人，高峰 3 人/);
+        content = citeConstraint('在岗人数 平峰 2 人，高峰 8 人');
+      } else if (markdownStep === 4) {
+        assert.match(payload.message, /找不到所引原文/);
+        content = citeConstraint('在岗人数 平峰 2 人，高峰 3 人');
+      } else {
+        assert.equal(payload.items[0].title, '在岗人数');
+        content = '已根据门店档案整理草稿。';
+      }
+    } else if (++turns === 1) {
       assert.equal(user.target.name, '新开的店');
       assert.equal(user.context.hasOrders, false);
       assert.equal(user.catalog[0].name, '手册.md');
@@ -1944,6 +2001,50 @@ test('全局助手自动处理填写与功能问答，保留草稿直至删除�
   assert.equal(directory.stores.some(({ name }: { name: string }) => name === '新开的店'), false);
   assert.ok((await post('semantics/assistant-delete-session', { sessionId })).ok);
   assert.deepEqual((await (await post('semantics/assistant-state', { sessionId })).json()).value, { draft: null, receipt: null });
+  const markdown = { name: '门店档案.md', text: '| 门店字段 | 设定与口径 |\n| --- | --- |\n| 在岗人数 | 平峰 2 人，高峰 3 人 |\n' };
+  const filled = await stream({ sessionId: randomUUID(), mode: 'auto', modelId, target, prompt: '根据信息，填写业务背景', attachments: [{ ...markdown, truncated: true }] });
+  assert.equal(markdownStep, 5);
+  assert.equal(filled.at(-1).type, 'done', JSON.stringify(filled));
+  const [citation] = filled.at(-1).draft.items[0].sources;
+  assert.equal(citation.label, markdown.name);
+  assert.equal(citation.excerpt, '在岗人数 平峰 2 人，高峰 3 人');
+  assert.match(citation.location, /^文档字符 1–/);
+  assert.equal(filled.some(({ type }) => type === 'error'), false);
+  const inline = await stream({ sessionId: randomUUID(), mode: 'auto', modelId, target, prompt: '直接整理简短档案', attachments: [markdown] });
+  const streamedDraft = inline.find(({ type }) => type === 'draft');
+  assert.ok(streamedDraft);
+  assert.equal(streamedDraft.draft.items[0].sources[0].location, '文档正文');
+  assert.equal(inline.at(-1).draft.id, streamedDraft.draft.id);
+});
+
+test('全局助手超时会结束响应并返回已整理的草稿', async (t) => {
+  const { body, post, root } = await orchestrationService(t, (payload, response) => {
+    const user = JSON.parse(lastUserText(payload));
+    if (payload.messages.at(-1)?.role !== 'user') {
+      response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      response.flushHeaders();
+      return;
+    }
+    mockReply(response, { name: 'draft_business_background', args: { items: [
+      { kind: 'schedule', title: '营业时间', description: '每日 10:00 至 22:00', sources: [{ id: user.current.id, excerpt: '每日 10:00 至 22:00' }] },
+    ] } });
+  }, { standard: 1_000, workbookQuery: 1_000, workbookSummary: 1_000 });
+  await mkdir(join(root, 'docs'));
+  await writeFile(join(root, 'docs', '小店参谋使用说明.md'), '## 使用全局助手\n填写业务背景。');
+  const request = {
+    sessionId: randomUUID(), messageId: randomUUID(), modelId: body(demoDataset('orders')).modelId,
+    mode: 'fill', context: { page: 'semantics', hasOrders: false }, prompt: '每日 10:00 至 22:00',
+    target: { name: '超时测试门店', timeZone: 'Asia/Shanghai', scope: 'business' },
+    history: [], attachments: [], previousAttachments: [],
+  };
+  const response = await post('pi/assistant', request);
+  assert.ok(response.ok);
+  const events = (await response.text()).trim().split('\n').map((line) => JSON.parse(line));
+  const saved = events.find(({ type }) => type === 'draft');
+  assert.ok(saved?.draft);
+  assert.ok(events.some(({ type, stage }) => type === 'progress' && stage === 'drafting'));
+  assert.equal(events.at(-1).type, 'done');
+  assert.equal(events.at(-1).draft.id, saved.draft.id);
 });
 
 test('永久删除店铺清理关联记录与文件，保留另一家店铺并可安全重试', async (t) => {

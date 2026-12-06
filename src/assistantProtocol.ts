@@ -54,4 +54,5 @@ export type AssistantRequest = {
   attachments: PiAttachment[]; previousAttachments: { messageId: string; file: PiAttachment }[]; clarificationId?: string;
 };
 export type AssistantEvent = { type: 'text'; delta: string } | { type: 'reading' } | { type: 'notice' | 'error'; message: string }
+  | { type: 'progress'; stage: 'thinking' | 'drafting' } | { type: 'draft'; draft: FillDraft }
   | { type: 'done'; help?: HelpTarget[]; question?: Clarification; draft?: FillDraft; fallback?: boolean; suggested?: boolean; mode?: 'help' | 'fill' };

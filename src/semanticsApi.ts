@@ -26,7 +26,7 @@ export const scopeFor = (dataset: Dataset): DataScope => dataset.source.kind ===
 export const getWorkspace = (scope: DataScope, datasetId?: string, storeId?: string, view: 'background' | 'memory' | 'experience' = 'background') =>
   request<SemanticWorkspace>('workspace', { scope, datasetId, storeId, view });
 export const getAnalysisStores = () => request<AnalysisStores>('analysis-stores', {});
-export const getFillState = (sessionId: string) => request<FillState>('assistant-state', { sessionId });
+export const getFillState = (sessionId: string, signal?: AbortSignal) => request<FillState>('assistant-state', { sessionId }, signal);
 export const deleteAssistantSession = (sessionId: string) => request<null>('assistant-delete-session', { sessionId });
 export const previewFill = (input: FillIdentity & { version: number }) => request<FillDraft>('assistant-preview', input);
 export const editFill = (input: FillEdit) => request<FillDraft>('assistant-edit', input);
