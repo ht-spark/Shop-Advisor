@@ -77,10 +77,9 @@ export function Onboarding({ onEnter }: { onEnter: (store?: SemanticStore) => vo
         {setup ? (
           <section className="onboarding-setup">
             <h1 id="onboarding-title" ref={heading} tabIndex={-1}>新增店铺</h1>
-            <p className="onboarding-lede">填好店铺信息，进入看板后就可以导入订单。</p>
             <form className="onboarding-form" onSubmit={createStore} noValidate>
               <div className="onboarding-field">
-                <label htmlFor="onboarding-name">店铺名称 <span>必填</span></label>
+                <label htmlFor="onboarding-name">店铺名称</label>
                 <input id="onboarding-name" name="organization" autoComplete="organization" type="text" placeholder="例如 街角咖啡"
                   ref={nameInput} value={name} maxLength={120} required disabled={saving}
                   onBlur={() => setNameTouched(true)} onChange={(event) => { setName(event.target.value); setSaveError(''); }}
@@ -88,14 +87,12 @@ export function Onboarding({ onEnter }: { onEnter: (store?: SemanticStore) => vo
                 {nameTouched && nameError && <p id="onboarding-name-error" className="onboarding-error" role="alert">{nameError}</p>}
               </div>
               <div className="onboarding-field">
-                <label htmlFor="onboarding-zone">店铺时区 <span>必填</span></label>
+                <label htmlFor="onboarding-zone">店铺时区</label>
                 <input id="onboarding-zone" name="timeZone" autoComplete="off" type="text" spellCheck={false} placeholder={defaultTimeZone}
                   ref={timeZoneInput} value={timeZone} maxLength={80} required disabled={saving}
                   onBlur={() => setTimeZoneTouched(true)} onChange={(event) => { setTimeZone(event.target.value); setSaveError(''); }}
-                  aria-invalid={Boolean(timeZoneTouched && timeZoneError)} aria-describedby="onboarding-zone-help" />
-                <p id="onboarding-zone-help" className={timeZoneTouched && timeZoneError ? 'onboarding-error' : 'onboarding-hint'} aria-live="polite">
-                  {timeZoneTouched && timeZoneError ? timeZoneError : '看板会按这个时区统计订单。'}
-                </p>
+                  aria-invalid={Boolean(timeZoneTouched && timeZoneError)} aria-describedby={timeZoneTouched && timeZoneError ? 'onboarding-zone-error' : undefined} />
+                {timeZoneTouched && timeZoneError && <p id="onboarding-zone-error" className="onboarding-error" role="alert">{timeZoneError}</p>}
               </div>
               {saveError && <p className="onboarding-error" role="alert">{saveError}</p>}
               <button className="onboarding-button onboarding-button-primary" type="submit" disabled={saving} aria-busy={saving}>

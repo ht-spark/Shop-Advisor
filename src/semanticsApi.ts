@@ -5,6 +5,7 @@ import { getAssistantClientId, getClientId } from './piApi';
 import type { Context, Dataset } from './orders';
 import { normalizationVersion, type AnalysisStores, type DataScope, type DatasetBinding, type EntryInput, type MemoryOverview, type SemanticEntry, type SemanticSnapshot, type SemanticStore, type SemanticWorkspace } from './semantics';
 import type { FillConfirm, FillDraft, FillEdit, FillIdentity, FillReceipt, FillState, StoreFillEdit } from './assistantProtocol';
+import type { WikiArticle, WikiLintReport, WikiReviewRequest, WikiState, WikiTopic, WikiTopicRequest } from './wiki';
 
 export class SemanticRequestError extends Error {
   constructor(message: string, readonly latest?: SemanticEntry | SemanticStore | Feedback | ExperienceDraft | ActionRecord, readonly status?: number) { super(message); }
@@ -90,3 +91,10 @@ export const withdrawActionProgress = (body: ProgressIdentity) => request<Action
 export const finishActionProgress = (body: Pick<ProgressIdentity, 'id' | 'storeId'>) => request<ActionProgress>('progress-finish', body);
 export const deleteActionProgress = (body: Pick<ProgressIdentity, 'id' | 'storeId'>) => request<null>('progress-delete', body);
 export const syncProgressDataset = (dataset: Dataset) => request<null>('progress-dataset', { dataset });
+
+export const getWikiState = (storeId: string) => request<WikiState>('wiki-state', { storeId });
+export const getWikiArticle = (storeId: string, id: string) => request<WikiArticle>('wiki-article', { storeId, id });
+export const compileWiki = (storeId: string, experienceId: string, modelId?: string) => request<WikiState>('wiki-compile', { storeId, experienceId, modelId });
+export const reviewWiki = (body: WikiReviewRequest) => request<WikiArticle | null>('wiki-review', body);
+export const lintWiki = (storeId: string) => request<WikiLintReport>('wiki-lint', { storeId });
+export const manageWikiTopic = (body: WikiTopicRequest) => request<WikiTopic>('wiki-topic', body);

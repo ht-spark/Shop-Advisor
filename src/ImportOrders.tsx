@@ -166,7 +166,7 @@ export default function ImportOrders({ store, datasets, targetName, onClose, onA
         )}
         {step === 1 && sheet && (
           <>
-            <p className="form-caption">请核对自动匹配结果。必填为订单号、支付时间、订单状态、实付金额和退款金额。</p>
+            <p className="form-caption">请核对自动匹配结果。</p>
             <div className="mapping-grid">
               {fieldKeys.map((key) => <label className="field" key={key}>{fields[key].label} <small>{fields[key].required ? '必填' : '选填'}</small>
                 <select value={mapping[key] ?? ''} onChange={(event) => setMapping({ ...mapping, [key]: event.target.value === '' ? undefined : Number(event.target.value) })}>
@@ -196,7 +196,7 @@ export default function ImportOrders({ store, datasets, targetName, onClose, onA
                 <ul>{validation.issues.slice(0, 40).map((issue, index) => <li key={index}>第 {issue.row} 行，{issue.column}。{issue.message}</li>)}</ul>
                 {validation.issues.length > 40 && <p>已列出前 40 处，修正后可继续校验。</p>}
               </div>
-            ) : <p className="form-caption">完全相同的订单只保留一次。下一步确认完整日期。</p>}
+            ) : <p className="form-caption">下一步确认完整日期。</p>}
           </>
         )}
         {step === 3 && (

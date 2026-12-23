@@ -1,4 +1,3 @@
-import { CalendarDays } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { dayOptions, formatRange, isDate, type Context, type Dataset, type DateRange, type Period } from './orders';
 
@@ -55,7 +54,7 @@ export function DateControls({ dataset, period, context, pickPeriod }: DateContr
         closeCustom();
       }
     }}>
-      <h2 id="range-settings"><CalendarDays size={16} aria-hidden="true" />日期范围</h2>
+      <h2 id="range-settings" className="visually-hidden">日期范围</h2>
       <div className="segmented period-tabs" role="group" aria-label="日期范围">
         {dayOptions.map((option) => <button key={option} type="button" aria-pressed={period === option} onClick={() => { setEditingCustom(false); pickPeriod(option); }}>近 {option} 天</button>)}
         <button ref={customButton} type="button" data-selected={typeof period !== 'number'} aria-expanded={editingCustom} aria-controls="custom-date-panel" onClick={() => setEditingCustom(!editingCustom)}>自定义</button>

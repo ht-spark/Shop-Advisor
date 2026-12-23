@@ -3,7 +3,7 @@ import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } fr
 import { ComposerAttachments, ComposerUpload, pasteComposerImages, submitComposerOnEnter } from './ComposerAttachments';
 import { ClarificationDialog } from './ClarificationDialog';
 import { MarkdownContent } from './AnalysisMessage';
-import { assistantPages, semanticTabs, type AssistantContext, type AssistantSource, type AssistantTarget, type FillCandidate, type FillDraft, type FillReceipt, type FillState, type StoreFill } from './assistantProtocol';
+import { semanticTabs, type AssistantContext, type AssistantSource, type AssistantTarget, type FillCandidate, type FillDraft, type FillReceipt, type FillState, type StoreFill } from './assistantProtocol';
 import { assistantHelp, guideArticle, guideSections, type HelpDestination, type HelpTarget } from './assistantHelp';
 import guideMarkdown from '../docs/小店参谋使用说明.md?raw';
 import { formatRange, metrics, timeSlots } from './orders';
@@ -513,7 +513,6 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
     go({ tab: semanticTabs[item.kind as keyof typeof semanticTabs], entry: item.id, scope: receipt.store.scope, storeId: receipt.store.id });
   }
 
-  const pageLabel = assistantPages[context.page];
   const savedSessions = record.items.filter(hasHistory).sort((a, b) => (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''));
   const selectedStoreId = pageStore?.id ?? (target && 'storeId' in target ? target.storeId : undefined);
   const selectedStore = stores.find(({ id }) => id === selectedStoreId);
@@ -580,7 +579,6 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
       </section> : <><div className="global-assistant-scroll" ref={log}>
         {session.title && <p className="assistant-conversation-title" title={session.title}>{session.title}</p>}
         {!session.messages.length && <div className="assistant-suggestions">
-          <p className="assistant-muted">可问「{pageLabel}」里的操作，也可描述门店情况来填写资料。</p>
           {defaultQuestions[context.page].map((query) => <button type="button" className="text-button" key={query} disabled={busy}
             onClick={() => void send(query, 'help')}>{query}</button>)}
         </div>}
@@ -621,7 +619,7 @@ export function GlobalAssistant({ context, pageStore, stores, model, thinkingLev
           : <button type="button" className="button button-outline" onClick={() => setShowDraft(true)}>继续核对草稿</button>)}
         {receipt && <section className="assistant-receipt" aria-label="填写回执">
           <h3><Check size={16} aria-hidden="true" />已保存至{receipt.store.name}</h3>
-          <p>{scopeNames[receipt.store.scope]}{receipt.createdStore ? ' / 已新建门店' : receipt.updatedStore ? ' / 已更新门店信息' : ''}。点击条目可查看已填写内容。</p>
+          <p>{scopeNames[receipt.store.scope]}{receipt.createdStore ? ' / 已新建门店' : receipt.updatedStore ? ' / 已更新门店信息' : ''}</p>
           {receipt.updatedStore && <button type="button" className="text-button assistant-link"
             onClick={() => go({ tab: 'profile', scope: receipt.store.scope, storeId: receipt.store.id, manageStore: true })}>查看门店信息</button>}
           <ul>{receipt.items.map((item) => <li key={item.id}><button className="text-button assistant-link" type="button" onClick={() => showSaved(item, receipt)}>

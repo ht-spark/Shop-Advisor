@@ -1,10 +1,4 @@
-/* Hallmark · shape: two-screen welcome and setup · genre: modern-minimal · theme: custom · job: try · idea: "A brush-lettered shop sign welcomes the shop owner" · vibe: "ink brush and refracted daylight"
- * paper: oklch(99% 0.003 198) · accent: oklch(47% 0.13 237) · display: Ma Shan Zheng · body: Geist Variable · hero: poster · nav: wordmark and skip · footer: none · imagery: none · signature: the four brush-lettered characters 小店参谋
- * axes: light/handwritten/cool · posture: restrained · v2.0.0 */
-/* Hallmark · pre-emit critique: P4 H5 E4 S5 R5 V4 · the four-character name carries the lettering while a smaller line states the job */
-/* Hallmark · waive 79 · poster posture, with the edge light reaching into the lower fold · the welcome and setup each occupy one viewport by design, as in the supplied reference */
-/* Hallmark · dismissed 77 · each onboarding step is intentionally one screen with its own task */
-/* Hallmark · finish-review: in-thread · reviewed the packaged web build at desktop and mobile widths */
+/* Welcome and store setup. Same ledger palette as the app: warm paper, ink, square edges. */
 
 @font-face {
   font-family: 'Ma Shan Zheng';
@@ -15,59 +9,21 @@
   unicode-range: U+53C2, U+5C0F, U+5E97, U+8C0B;
 }
 
-:root {
-  --color-onboarding-paper: oklch(99% 0.003 198);
-  --color-onboarding-white: oklch(99.6% 0.002 205);
-  --color-onboarding-ink: oklch(15% 0.011 221);
-  --color-onboarding-muted: oklch(44% 0.018 225);
-  --color-onboarding-border: oklch(63% 0.022 222);
-  --color-onboarding-focus: oklch(47% 0.13 237);
-  --color-onboarding-hover: oklch(30% 0.026 225);
-  --color-onboarding-surface: oklch(96% 0.014 218);
-  --color-onboarding-error: oklch(45% 0.16 24);
-  --color-onboarding-mint: oklch(95% 0.046 183);
-  --color-onboarding-sky: oklch(83% 0.094 246);
-  --color-onboarding-refraction: oklch(99.6% 0.002 205 / 32%);
-  --color-onboarding-clear: transparent;
-  --font-onboarding-display: var(--font-system);
-  --font-onboarding-body: "Geist Variable", var(--font-system);
-  --font-onboarding-mark: var(--font-serif);
-  --font-onboarding-lettering: 'Ma Shan Zheng', var(--font-onboarding-mark);
-  --onboarding-gutter: clamp(var(--space-md), 5.4vw, 5rem);
-  --onboarding-title: clamp(3.75rem, 1.6rem + 10vw, 10.5rem);
-  --onboarding-tagline: clamp(1.375rem, 1rem + 2.25vw, 2.625rem);
-  --onboarding-setup-title: clamp(2.6rem, 1.25rem + 3.5vw, 4.6rem);
-  --onboarding-duration: 140ms;
-}
-
 .onboarding {
+  --onboarding-gutter: clamp(var(--space-md), 5.4vw, 5rem);
+  --onboarding-title: clamp(3.75rem, 1.6rem + 10vw, 9.5rem);
+  --onboarding-tagline: clamp(1.375rem, 1rem + 2.25vw, 2.25rem);
+  --onboarding-setup-title: clamp(2.4rem, 1.25rem + 3.5vw, 4rem);
+  --onboarding-duration: 140ms;
   position: relative;
-  isolation: isolate;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   min-height: 100svh;
-  background: var(--color-onboarding-paper);
-  color: var(--color-onboarding-ink);
-  font-family: var(--font-onboarding-body);
+  background: var(--color-paper);
+  color: var(--color-ink);
+  font-family: var(--font-body);
   font-size: var(--text-md);
 }
-
-.onboarding::before,
-.onboarding::after {
-  content: '';
-  position: absolute;
-  z-index: -1;
-  inset-block: 0 9%;
-  width: min(28%, 29rem);
-  background:
-    repeating-linear-gradient(90deg, var(--color-onboarding-clear) 0 12px, var(--color-onboarding-refraction) 15px, var(--color-onboarding-clear) 17px),
-    linear-gradient(180deg, var(--color-onboarding-mint), var(--color-onboarding-sky) 64%, var(--color-onboarding-clear));
-  mask-image: linear-gradient(90deg, var(--color-onboarding-ink), var(--color-onboarding-clear) 94%);
-  pointer-events: none;
-}
-
-.onboarding::before { inset-inline-start: 0; }
-.onboarding::after { inset-inline-end: 0; transform: scaleX(-1); }
 
 .onboarding-header {
   display: flex;
@@ -77,13 +33,14 @@
   width: min(100%, 90rem);
   margin-inline: auto;
   padding: var(--space-20) var(--onboarding-gutter);
+  border-block-end: 1px solid var(--color-rule);
 }
 
 .onboarding-wordmark {
   display: inline-flex;
   align-items: center;
   gap: var(--space-xs);
-  font-family: var(--font-onboarding-mark);
+  font-family: var(--font-serif);
   font-size: var(--text-strong);
   font-weight: 700;
   white-space: nowrap;
@@ -92,7 +49,7 @@
 .onboarding-main {
   display: grid;
   align-content: center;
-  justify-items: center;
+  justify-items: start;
   width: min(100%, 60rem);
   margin-inline: auto;
   padding: var(--space-xl) var(--onboarding-gutter) var(--space-2xl);
@@ -101,16 +58,16 @@
 .onboarding-intro,
 .onboarding-setup {
   display: grid;
-  justify-items: center;
+  justify-items: start;
   min-width: 0;
   max-width: 100%;
-  text-align: center;
+  text-align: start;
 }
 
 .onboarding h1 {
   min-width: 0;
   overflow-wrap: break-word;
-  font-family: var(--font-onboarding-display);
+  font-family: var(--font-display);
   font-size: var(--onboarding-title);
   font-weight: 700;
   line-height: 1.09;
@@ -119,7 +76,7 @@
 }
 
 .onboarding-intro h1 {
-  font-family: var(--font-onboarding-lettering);
+  font-family: 'Ma Shan Zheng', var(--font-serif);
   font-weight: 400;
   line-height: 1.04;
   letter-spacing: -0.02em;
@@ -127,7 +84,9 @@
 
 .onboarding-tagline {
   margin-block-start: var(--space-md);
-  font-family: var(--font-onboarding-display);
+  padding-block-start: var(--space-md);
+  border-block-start: 2px solid var(--color-ink);
+  font-family: var(--font-display);
   font-size: var(--onboarding-tagline);
   font-weight: 650;
   line-height: 1.35;
@@ -136,14 +95,6 @@
 
 .onboarding-setup h1 { font-size: var(--onboarding-setup-title); }
 
-.onboarding-lede {
-  max-width: 46ch;
-  margin-block-start: var(--space-lg);
-  color: var(--color-onboarding-muted);
-  font-size: clamp(var(--text-md), 1.4vw, 1.1875rem);
-  line-height: 1.65;
-}
-
 .onboarding-button {
   display: inline-flex;
   align-items: center;
@@ -151,10 +102,10 @@
   gap: var(--space-xs);
   min-height: 44px;
   padding: var(--space-xs) var(--space-md);
-  border: 1px solid var(--color-onboarding-clear);
-  border-radius: var(--radius-pill);
-  background: var(--color-onboarding-clear);
-  color: var(--color-onboarding-ink);
+  border: 1px solid var(--color-clear);
+  border-radius: var(--radius-control);
+  background: var(--color-clear);
+  color: var(--color-ink);
   font-size: var(--text-sm);
   font-weight: 500;
   line-height: 1.3;
@@ -166,17 +117,18 @@
 .onboarding-button-primary {
   min-height: 52px;
   padding-inline: var(--space-xl);
-  background: var(--color-onboarding-ink);
-  color: var(--color-onboarding-white);
+  border-color: var(--color-ink);
+  background: var(--color-ink);
+  color: var(--color-paper-raised);
 }
 
 .onboarding-intro .onboarding-button-primary { margin-block-start: var(--space-32); }
-.onboarding-button-quiet { border-color: var(--color-onboarding-border); }
-.onboarding-button-back { justify-self: center; color: var(--color-onboarding-muted); }
+.onboarding-button-quiet { border-color: var(--color-field-border); }
+.onboarding-button-back { justify-self: start; color: var(--color-muted); }
 .onboarding-button:active:not(:disabled) { transform: translateY(1px); }
 .onboarding-button:disabled { opacity: 0.55; cursor: not-allowed; }
 .onboarding-button[aria-busy='true'] { cursor: progress; }
-.onboarding :focus-visible { outline: 2px solid var(--color-onboarding-focus); outline-offset: 3px; }
+.onboarding :focus-visible { outline: 2px solid var(--color-focus); outline-offset: 3px; }
 
 .onboarding-form {
   display: grid;
@@ -187,42 +139,37 @@
 }
 
 .onboarding-field { display: grid; gap: var(--space-2xs); min-width: 0; }
-.onboarding-field label { color: var(--color-onboarding-ink); font-weight: 500; }
-.onboarding-field label span { margin-inline-start: var(--space-2xs); color: var(--color-onboarding-muted); font-weight: 400; font-size: var(--text-xs); }
+.onboarding-field label { color: var(--color-ink); font-weight: 500; }
 
 .onboarding-field input {
   min-width: 0;
   min-height: 52px;
   padding: var(--space-sm) var(--space-md);
-  border: 1px solid var(--color-onboarding-border);
+  border: 1px solid var(--color-field-border);
   border-radius: var(--radius-control);
-  background: var(--color-onboarding-white);
-  color: var(--color-onboarding-ink);
+  background: var(--color-paper-raised);
+  color: var(--color-ink);
   font-size: var(--text-md);
-  caret-color: var(--color-onboarding-focus);
+  caret-color: var(--color-focus);
 }
 
-.onboarding-field input::placeholder { color: var(--color-onboarding-muted); }
+.onboarding-field input::placeholder { color: var(--color-muted); }
 .onboarding-field input:focus-visible { outline-offset: -3px; }
-.onboarding-field input[aria-invalid='true'] { border-color: var(--color-onboarding-error); }
-.onboarding-hint, .onboarding-error { min-height: 1lh; font-size: var(--text-xs); }
-.onboarding-hint { color: var(--color-onboarding-muted); }
-.onboarding-error { color: var(--color-onboarding-error); }
+.onboarding-field input[aria-invalid='true'] { border-color: var(--color-negative); }
+.onboarding-error { min-height: 1lh; font-size: var(--text-xs); color: var(--color-negative); }
 .onboarding-form .onboarding-button-primary { margin-block-start: var(--space-xs); }
 .onboarding-form .onboarding-button-back { margin-block-start: calc(-1 * var(--space-xs)); }
 
 @media (hover: hover) {
-  .onboarding-button-primary:hover:not(:disabled) { background: var(--color-onboarding-hover); color: var(--color-onboarding-white); }
+  .onboarding-button-primary:hover:not(:disabled) { background: var(--color-accent-hover); border-color: var(--color-accent-hover); }
   .onboarding-button-quiet:hover:not(:disabled), .onboarding-button-back:hover:not(:disabled),
-  .onboarding-field input:hover:not(:disabled) { background: var(--color-onboarding-surface); }
+  .onboarding-field input:hover:not(:disabled) { background: var(--color-paper-2); }
 }
 
 @media (max-width: 37.5rem) {
   .onboarding-header { padding-block: var(--space-sm); }
   .onboarding-wordmark { font-size: var(--text-section); }
-  .onboarding::before, .onboarding::after { width: 30%; opacity: 0.66; }
   .onboarding-main { padding-block: var(--space-32) var(--space-2xl); }
-  .onboarding-lede { max-width: 34ch; text-wrap: balance; }
 }
 
 @media (prefers-reduced-motion: reduce) {

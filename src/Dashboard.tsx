@@ -122,7 +122,7 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
     return <>
       <section className="panel dashboard-empty" aria-labelledby="dashboard-empty-title">
         <h2 id="dashboard-empty-title">默认预设</h2>
-        <p>{storeError ? '无法读取门店，请重试。' : missingDataset ? '已绑定的订单文件不可用，请重新导入。' : '导入订单后，营业额、订单量和客单价会显示在这里。'}</p>
+        <p>{storeError ? '无法读取门店，请重试。' : missingDataset ? '已绑定的订单文件不可用，请重新导入。' : '导入订单后显示三项指标。'}</p>
         {!storeError && (store ? <button type="button" className="button button-primary" onClick={(event) => onImport(defaultBoard, event.currentTarget)}>
           <Upload size={15} aria-hidden="true" />导入订单</button>
           : <button type="button" className="button button-primary" onClick={onAddFirstStore}>新增门店</button>)}
@@ -133,10 +133,10 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
         </article>)}
       </section>
       <div className="overview-grid">
-        <section className="panel chart-panel"><div className="chart-header"><h2>经营趋势</h2></div><p className="form-caption">暂无趋势数据</p></section>
-        <section className="panel insight-panel"><div className="insight-header"><h2>经营提示</h2></div><p className="insight-content">暂无经营提示</p></section>
+        <section className="panel chart-panel"><div className="chart-header"><h2>经营趋势</h2></div><p className="form-caption">—</p></section>
+        <section className="panel insight-panel"><div className="insight-header"><h2>经营提示</h2></div><p className="insight-content">—</p></section>
       </div>
-      <section className="panel chart-panel"><div className="chart-header"><h2>分项对比</h2></div><p className="form-caption">暂无分项数据</p></section>
+      <section className="panel chart-panel"><div className="chart-header"><h2>分项对比</h2></div><p className="form-caption">—</p></section>
     </>;
   }
 
@@ -179,7 +179,6 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
       <div className="dashboard-header">
         <div className="dashboard-heading">
           <h1 id={titleId} tabIndex={-1} ref={headingRef}>{activeBoard?.name ?? '经营概览'}</h1>
-          {store && <p className="store-caption">{store.scope === 'demo' ? '演示数据' : '经营数据'}</p>}
         </div>
         {stores.length > 0 && <div className="board-store-picker">
           <OptionPicker label="选择门店" showLabel={false} value={store?.id ?? ''} summary={store?.name ?? '选择门店'}
@@ -204,7 +203,7 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
       {activeBoard?.plan?.data ? <DataDashboard plan={activeBoard.plan} widgets={activeBoard.plan.data} />
         : (missingDataset || noOrders) && !activeBoard ? cleanEdition ? emptyPreset() : <section className="panel dashboard-empty" aria-labelledby="dashboard-empty-title">
         <h2 id="dashboard-empty-title">{missingDataset ? '订单文件不可用' : '这张看板暂无订单'}</h2>
-        <p>{missingDataset && storageError ? '暂时无法读取本机订单。' : canImport ? '导入本店的 CSV 或 Excel 订单，即可查看营业额、订单量和客单价。' : '请选择经营门店查看订单。'}</p>
+        <p>{missingDataset && storageError ? '暂时无法读取本机订单。' : canImport ? '导入 CSV 或 Excel 订单后显示。' : '请选择经营门店查看订单。'}</p>
         {canImport && <button type="button" className="button button-primary" onClick={() => openEditor(activeId, true)}>
           前往看板编辑 <ArrowRight size={15} aria-hidden="true" />
         </button>}
@@ -276,7 +275,6 @@ export default function Dashboard({ active, help, summary, headingRef, pickMetri
       </>}
 
       <div className="dashboard-footer">
-        <p><Info size={15} aria-hidden="true" />{dataset.source.kind === 'demo' ? '数据来自本地模拟经营记录' : '只统计当前版本中确认完整的日期'}</p>
         <details className="data-method">
           <summary>指标口径 <ChevronDown size={14} aria-hidden="true" /></summary>
           <p>{metricKeys.map((key) => `${metricDefinitions[key].label}：${metricDefinitions[key].definition}`).join(' ')}</p>

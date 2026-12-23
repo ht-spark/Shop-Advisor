@@ -1,11 +1,12 @@
 import type { ExperienceOperation, ExperienceUse, Feedback } from './evolution';
-import { ArrowLeft, ChevronDown, Clock3, Ellipsis, Plus, Search, Settings2, Store, X } from 'lucide-react';
+import { ArrowLeft, ChevronDown, Clock3, Ellipsis, Plus, Search, Store, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { OptionPicker, type PickerOption } from './OptionPicker';
 import { dimensions, formatRange, metrics, timeSlots, type Context, type Dataset } from './orders';
 import { entryKinds, entryStatuses, experienceKinds, experienceStatus, experienceStatuses, isConversationPreference, isEmptyStoreDataset, memoryKinds, profileKinds, type DataScope, type EntryInput, type EntryKind, type MemoryOverview, type SemanticEntry, type SemanticStore, type SemanticWorkspace } from './semantics';
 import { bindDataset, changeBackgroundStatus, changeExperience, changeMemoryStatus, changeStoreStatus, entryHistory, getExperienceDraft, getExperienceUses, getFeedbackHistory, getMemoryOverview, getWorkspace, organizeStoreMemory, saveExperience, saveSemanticEntry, saveStore, scopeFor, SemanticRequestError } from './semanticsApi';
 import { useAnchoredPopover } from './useAnchoredPopover';
+import WikiLibrary from './WikiLibrary';
 
 const knowledgeKinds: EntryKind[] = ['knowledge'];
 type BackgroundTab = 'profile' | 'knowledge' | 'metrics';
@@ -477,11 +478,11 @@ function EntryDeleteDialog({ entry, close, remove }: { entry: SemanticEntry; clo
 }
 
 export default function SemanticsWorkspace({ dataset, selection, close, changed, showTask, sidebar, openExperience, revision, modelId,
-  activeStore, storeOptions, selectStore, openStoreManager, returnLabel = '返回分析' }: {
+  activeStore, storeOptions, selectStore, returnLabel = '返回分析' }: {
   dataset: Dataset; selection: SemanticSelection; close: () => void; changed: () => void; showTask: ShowTask; sidebar?: ReactNode;
   openExperience: (selection: SemanticSelection) => void;
   revision?: number; modelId?: string; returnLabel?: string;
-  activeStore?: SemanticStore; storeOptions: PickerOption<string>[]; selectStore: (id: string) => void; openStoreManager: (trigger?: HTMLElement) => void;
+  activeStore?: SemanticStore; storeOptions: PickerOption<string>[]; selectStore: (id: string) => void;
 }) {
   const library = selection.tab === 'experience';
   const memoryPage = selection.tab === 'memory';
@@ -489,6 +490,7 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
   const scope = activeStore?.scope ?? selection.scope ?? datasetScope;
   const scopedDataset = activeStore && scope === datasetScope ? dataset.id : undefined;
   const [backgroundTab, setBackgroundTab] = useState<BackgroundTab>(selection.tab === 'knowledge' || selection.tab === 'metrics' ? selection.tab : 'profile');
+  const [libraryView, setLibraryView] = useState<'wiki' | 'entries'>(selection.entry ? 'entries' : 'wiki');
   const storeId = activeStore?.id;
   const [workspace, setWorkspace] = useState<SemanticWorkspace>();
   const [refresh, setRefresh] = useState(0);
@@ -696,12 +698,15 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
           <OptionPicker label="选择门店" value={storeId ?? ''} disabled={!storeOptions.length || Boolean(busy)}
             summary={activeStore?.name ?? '选择门店'} icon={<Store size={16} aria-hidden="true" />}
             options={storeOptions} onChange={selectStore} />
-          {!library && !memoryPage && <button type="button" className={workspace && !workspace.binding ? 'button button-primary' : 'button button-outline'}
-            disabled={loading} onClick={(event) => openStoreManager(event.currentTarget)}><Settings2 size={16} aria-hidden="true" />门店管理</button>}
         </div>
       </header>
 
-      {library && <p className="experience-library-note">分析智能体会参考本门店已启用、且适用条件匹配的经验。</p>}
+      {library && libraryView === 'entries' && <p className="experience-library-note">分析智能体会参考本门店已启用、且适用条件匹配的经验。</p>}
+      {library && store && <div className="semantic-tabs" role="group" aria-label="经验库视图">
+        <button type="button" aria-pressed={libraryView === 'wiki'} onClick={() => setLibraryView('wiki')}>知识库</button>
+        <button type="button" aria-pressed={libraryView === 'entries'} onClick={() => setLibraryView('entries')}>经验条目</button>
+      </div>}
+      {library && store && libraryView === 'wiki' && <WikiLibrary storeId={store.id} modelId={modelId} />}
       {!library && !memoryPage && <div className="semantic-tabs" role="group" aria-label="业务背景分类">
         {tabs.map((item) => <button type="button" key={item.id} aria-pressed={item.id === tab}
           onClick={() => { setBackgroundTab(item.id); setKind(''); setStatus(''); setSearch(''); }}>{item.label}</button>)}
@@ -723,14 +728,14 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
       {loading && <p role="status">{library ? '正在读取经验…' : memoryPage ? '正在读取记忆…' : '正在读取业务背景…'}</p>}
       {error && <p role="alert" className="form-error">{error} <button type="button" className="text-button" onClick={() => { setError(''); setRefresh((value) => value + 1); }}>刷新</button></p>}
       {notice && <p role="status" className="semantic-notice">{notice}</p>}
-      {!library && !memoryPage && !loading && workspace?.deletedBinding && <p className="semantic-notice">当前订单所属门店已删除。可在「门店管理」中恢复。</p>}
+      {!library && !memoryPage && !loading && workspace?.deletedBinding && <p className="semantic-notice">当前订单所属门店已删除。可在「店铺管理」中恢复。</p>}
       {!library && !memoryPage && !loading && !workspace?.binding && !workspace?.deletedBinding && scopedDataset === dataset.id && !isEmptyStoreDataset(dataset.id) && <div className="semantic-notice">
         <p>当前订单版本尚未绑定门店。{scope === 'business' && `原订单记录的门店为「${dataset.store.name}」。`}</p>
         {store && <button type="button" className="button button-outline" disabled={binding} onClick={() => void link()}>{binding ? '正在绑定' : '绑定到所选门店'}</button>}
       </div>}
       {library && !loading && !error && !store && <p className="panel semantic-empty-state" role="status">{stores.length ? '选择门店查看经验。' : '此数据范围还没有门店。'}</p>}
 
-      {(!library || store) && <div className="semantic-toolbar">
+      {(!library || (store && libraryView === 'entries')) && <div className="semantic-toolbar">
         <div className="semantic-search">
           <Search size={16} aria-hidden="true" />
           <input ref={searchField} aria-label={library ? '搜索经验' : '搜索条目'} placeholder={library ? '搜索经验名称、内容或来源' : '搜索名称或内容'}
@@ -749,17 +754,17 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
           <Plus size={16} aria-hidden="true" />{addLabel}
         </button>}
       </div>}
-      {store && visible.length > 0 && <section className="semantic-list" aria-label={currentTab.label}>
+      {store && (!library || libraryView === 'entries') && visible.length > 0 && <section className="semantic-list" aria-label={currentTab.label}>
         {visible.map((entry) => <EntryRow key={entry.id} entry={entry} edit={(history) => void editEntry(entry, history)}
           setStatus={(status) => void setEntryStatus(entry, status)} manage={(operation) => manage(entry, operation)} busy={busy === entry.id} />)}
       </section>}
-      {store && library && !loading && !error && visible.length === 0 && <p className="panel semantic-empty-state" role="status">
+      {store && library && libraryView === 'entries' && !loading && !error && visible.length === 0 && <p className="panel semantic-empty-state" role="status">
         {query || kind || status
           ? status === 'deleted' && !query && !kind ? '暂无已删除的经验。' : '没有符合筛选条件的经验。'
           : '这家门店还没有经验。记录诊断反馈或行动效果后，可以生成经验草稿。'}
       </p>}
       {!library && !loading && !error && visible.length === 0 && <div className="panel semantic-empty-state" role="status">
-        {!store ? <p>{stores.length ? '选择门店后查看条目。' : '在「门店管理」中先新建一家门店。'}</p>
+        {!store ? <p>{stores.length ? '选择门店后查看条目。' : '在「店铺管理」中先新建一家门店。'}</p>
           : filtered ? <>
             <p>没有符合当前筛选条件的条目。</p>
             <button type="button" className="text-button" onClick={() => {

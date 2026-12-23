@@ -2275,3 +2275,122 @@ test('进度监控立即回看通过模型调用同店订单工具并保存实�
   assert.equal(review.review.metric, 'ticket');
   assert.equal(review.review.observation.value, toolInput.observation.value);
 });
+
+test('知识库：目录与草稿读取，主题上限与店主确认', (t) => {
+  const db = openDatabase(t);
+  const origin = runRuleRound(db, 'orders');
+  const feedback = db.evolution.saveFeedback({ taskId: origin.taskId, roundId: origin.roundId, targetId: origin.roundId,
+    requestId: randomUUID(), expectedVersion: 0,
+    content: { kind: 'diagnosis', verdict: 'corrected', dimension: 'channel',
+      owner: { fact: '外卖曾暂停接单。', basis: '店主核对接单记录。' }, evidenceIds: [] } });
+  const draft = db.evolution.generateDraft(db.evolution.draftSeed(feedback.id, feedback.version), 'template');
+  const published = db.evolution.saveDraft({ requestId: randomUUID(), storeId: draft.entry.storeId, draftId: draft.id,
+    expectedVersion: draft.version, input: { ...draft.entry, status: 'enabled' } });
+  const storeId = draft.entry.storeId;
+  const experienceId = published.memoryId!;
+
+  assert.deepEqual(db.wiki.pending(storeId).map((item) => item.id), [experienceId]);
+  const empty = db.wiki.state(storeId);
+  assert.deepEqual(empty.topics, []);
+  assert.deepEqual(empty.drafts, []);
+  assert.equal(empty.graph.nodes.length, 0);
+
+  const proposal = { disposition: 'new' as const, topicKey: 'channel-check', topicLabel: '渠道核查', topicDescription: '渠道变化时的核查方法',
+    title: '先核对渠道明细', summary: '营业额下滑时先比较各渠道两期数据。',
+    sections: [{ heading: '做法', body: '先查渠道分项，再核实变化集中的渠道。' }], seeAlso: [], flags: [], cascade: [] };
+  const created = db.wiki.saveDraft({ requestId: randomUUID(), storeId, experienceId, proposal });
+  assert.equal(created.articleId, undefined);
+  assert.equal(db.wiki.pending(storeId).length, 0);
+  assert.equal(db.wiki.state(storeId).drafts.length, 1);
+
+  assert.throws(() => db.wiki.saveDraft({ requestId: randomUUID(), storeId, experienceId,
+    proposal: { ...proposal, sections: [{ heading: '做法', body: '门店少了 987654 单。' }] } }), /在证据中找不到/);
+  assert.throws(() => db.wiki.saveDraft({ requestId: randomUUID(), storeId, experienceId,
+    proposal: { ...proposal, title: '' } }), /文章标题/);
+
+  const confirmed = db.wiki.review({ requestId: randomUUID(), storeId, id: created.id, expectedVersion: created.version, operation: 'confirm' });
+  assert.equal(confirmed?.topic, 'channel-check');
+  assert.equal(db.wiki.state(storeId).topics[0].articles.length, 1);
+  assert.equal(db.wiki.article(storeId, confirmed!.id).title, '先核对渠道明细');
+  assert.throws(() => db.wiki.review({ requestId: randomUUID(), storeId, id: created.id, expectedVersion: created.version, operation: 'confirm' }), /找不到这篇草稿/);
+
+  const update = db.wiki.saveDraft({ requestId: randomUUID(), storeId, experienceId,
+    proposal: { ...proposal, disposition: 'update', articleId: confirmed!.id, title: '先核对渠道明细（修订）' } });
+  assert.equal(update.articleId, confirmed!.id);
+  assert.equal(db.wiki.review({ requestId: randomUUID(), storeId, id: update.id, expectedVersion: update.version, operation: 'reject' }), null);
+  assert.equal(db.wiki.article(storeId, confirmed!.id).title, '先核对渠道明细');
+
+  for (let index = 0; index < 7; index += 1) {
+    db.wiki.topic({ requestId: randomUUID(), storeId, operation: 'create', key: `topic-${index}`, label: `主题 ${index}` });
+  }
+  assert.equal(db.wiki.state(storeId).topics.length, 8);
+  assert.throws(() => db.wiki.saveDraft({ requestId: randomUUID(), storeId, experienceId,
+    proposal: { ...proposal, topicKey: 'overflow' } }), /上限/);
+
+  const graph = db.wiki.state(storeId).graph;
+  assert.deepEqual([...new Set(graph.nodes.map((node) => node.kind))], ['topic', 'article', 'experience', 'evidence']);
+  assert.ok(graph.edges.some((edge) => edge.kind === 'contains'));
+  assert.ok(graph.edges.some((edge) => edge.kind === 'cites'));
+  assert.ok(graph.edges.some((edge) => edge.kind === 'evidences'));
+});
+
+test('知识库接口：编译调用模型，校验失败重试后落库', async (t) => {
+  const root = await testDirectory(t);
+  const db = createSemantics(join(root, '.shop-advisor', 'business-semantics.sqlite'));
+  configureTestStore(db);
+  const origin = runRuleRound(db, 'orders');
+  const feedback = db.evolution.saveFeedback({ taskId: origin.taskId, roundId: origin.roundId, targetId: origin.roundId,
+    requestId: randomUUID(), expectedVersion: 0,
+    content: { kind: 'diagnosis', verdict: 'corrected', dimension: 'channel',
+      owner: { fact: '外卖曾暂停接单。', basis: '店主核对接单记录。' }, evidenceIds: [] } });
+  const draft = db.evolution.generateDraft(db.evolution.draftSeed(feedback.id, feedback.version), 'template');
+  const published = db.evolution.saveDraft({ requestId: randomUUID(), storeId: draft.entry.storeId, draftId: draft.id,
+    expectedVersion: draft.version, input: { ...draft.entry, status: 'enabled' } });
+  const storeId = draft.entry.storeId;
+  const experienceId = published.memoryId!;
+  db.close();
+
+  let calls = 0;
+  const endpoint = await listen(createServer(async (request, response) => {
+    const chunks = [];
+    for await (const chunk of request) chunks.push(chunk);
+    calls += 1;
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    response.end(assistantChunks(randomUUID(), JSON.stringify(calls === 1
+      ? { disposition: 'new', topicKey: 'channel-check', topicLabel: '渠道核查', topicDescription: '', title: '先核对渠道明细',
+        summary: '先比较各渠道两期数据。', sections: [{ heading: '做法', body: '门店少了 987654 单。' }], seeAlso: [], flags: [], cascade: [] }
+      : { disposition: 'new', topicKey: 'channel-check', topicLabel: '渠道核查', topicDescription: '', title: '先核对渠道明细',
+        summary: '先比较各渠道两期数据。', sections: [{ heading: '做法', body: '先查渠道分项。' }], seeAlso: [], flags: [], cascade: [] })));
+  }), t);
+  const handler = createPiHandler(undefined, root);
+  const host = await listen(createServer((request, response) => { void handler(request, response, () => response.writeHead(404).end()); }), t);
+  const headers = { 'Content-Type': 'application/json', 'X-Shop-Client': randomUUID() };
+  const post = (path: string, body: object) => fetch(host + '/api/' + path, { method: 'POST', headers, body: JSON.stringify(body) });
+  const { models } = await (await post('pi/save-model', { endpoint, model: 'test-local', protocol: 'openai-completions' })).json();
+  const modelId = models.find((item: { endpoint: string }) => item.endpoint === endpoint).id;
+  const semantic = async (action: string, body: object) => {
+    const response = await post(`semantics/${action}`, body);
+    const payload = await response.json();
+    assert.ok(response.ok, JSON.stringify(payload));
+    return payload.value;
+  };
+
+  const before = await semantic('wiki-state', { storeId });
+  assert.deepEqual(before.pending.map((item: { id: string }) => item.id), [experienceId]);
+  const compiled = await semantic('wiki-compile', { storeId, experienceId, modelId });
+  assert.equal(calls, 2);
+  assert.equal(compiled.drafts.length, 1);
+  assert.equal(compiled.pending.length, 0);
+
+  const confirmed = await semantic('wiki-review', { requestId: randomUUID(), storeId, id: compiled.drafts[0].id,
+    expectedVersion: compiled.drafts[0].version, operation: 'confirm' });
+  assert.equal(confirmed.title, '先核对渠道明细');
+  const after = await semantic('wiki-state', { storeId });
+  assert.equal(after.topics[0].articles.length, 1);
+  assert.equal(after.log[0].kind, 'review');
+
+  const report = await semantic('wiki-lint', { storeId });
+  assert.ok(Array.isArray(report.findings));
+  const missing = await post('semantics/wiki-article', { storeId, id: randomUUID() });
+  assert.equal(missing.status, 404);
+});

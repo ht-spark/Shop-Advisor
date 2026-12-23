@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { analyze, demoDataset, selectDimension, type Confirmation } from '../src/demo';
 import { createMemoryFiles, extractExplicitMemory, isStoreMemory, memorySchema, preferenceEvidence, sameMemoryScope, type MemoryBatch, type MemoryCandidate, type MemoryInput } from './businessMemory';
 import { actionHistorySchema, createEvolution, evolutionSchema, progressSchema } from './businessEvolution';
+import { createWiki, wikiSchema } from './businessWiki';
 import type { ActionRecord, ExperienceDraft, Feedback, RecallCandidate } from '../src/evolution';
 import { fillKinds, type AssistantSource, type AssistantTarget, type FillCandidate, type FillConfirm, type FillDraft, type FillEdit, type FillIdentity, type FillInput, type FillProposal, type FillReceipt, type FillState, type StoreFill, type StoreFillEdit, type StoreFillProposal } from '../src/assistantProtocol';
 import { datasetOptions, dateCount, isComparable, isDate, metricKeys, metricVersion, percentChange, queryMetrics, sceneKeys, shiftDate, slotBounds, type Context, type Dataset, type Summary, type TimeSlot } from '../src/orders';
@@ -83,7 +84,7 @@ export function createSemantics(path: string) {
   const db = new DatabaseSync(path);
   db.exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000; PRAGMA secure_delete = ON;');
   const schema = Number(db.prepare('PRAGMA user_version').get()?.user_version);
-  if (schema > 9) throw new SemanticError('本机业务语义数据库版本较新。');
+  if (schema > 10) throw new SemanticError('本机业务语义数据库版本较新。');
   const memory = createMemoryFiles(db, path === ':memory:' ? undefined : join(dirname(path), 'memory'));
   const dirtySummaries = new Set<string>();
   function transaction<T>(write: () => T) {
@@ -264,6 +265,7 @@ export function createSemantics(path: string) {
     CREATE TABLE IF NOT EXISTS store_deletions (id TEXT PRIMARY KEY, scope TEXT NOT NULL, value TEXT NOT NULL);
     PRAGMA user_version = 9;
   `));
+  if (schema < 10) transaction(() => db.exec(wikiSchema + 'PRAGMA user_version = 10;'));
 
   function purgeStore(input: { id: string; version: number; scope: DataScope }) {
     const id = checkText(input.id, '门店', 200);
@@ -300,6 +302,9 @@ export function createSemantics(path: string) {
       const draftIds = JSON.stringify(drafts);
       const sessionIds = ids('SELECT DISTINCT session_id AS id FROM assistant_drafts WHERE id IN (SELECT value FROM json_each(?))', draftIds);
       const entries = JSON.stringify(entryIds);
+      const wikiIds = JSON.stringify(ids('SELECT id FROM wiki_articles WHERE store_id = ? UNION SELECT id FROM wiki_drafts WHERE store_id = ?', id, id));
+      db.prepare('DELETE FROM wiki_revisions WHERE id IN (SELECT value FROM json_each(?))').run(wikiIds);
+      db.prepare("DELETE FROM wiki_requests WHERE json_extract(signature, '$.storeId') = ?").run(id);
       db.prepare(`
         DELETE FROM evolution_requests WHERE json_extract(value, '$.storeId') = ? OR json_extract(signature, '$.storeId') = ?
           OR json_extract(signature, '$.taskId') IN (SELECT value FROM json_each(?))
@@ -316,7 +321,8 @@ export function createSemantics(path: string) {
       db.prepare('DELETE FROM assistant_drafts WHERE id IN (SELECT value FROM json_each(?))').run(draftIds);
       db.prepare("DELETE FROM semantic_revisions WHERE id = ? OR json_extract(value, '$.storeId') = ? OR id IN (SELECT value FROM json_each(?))").run(id, id, entries);
       for (const table of ['evolution_drafts', 'action_progress', 'progress_order_datasets', 'memory_inbox', 'memory_versions',
-        'task_semantic_contexts', 'analysis_task_stores', 'industry_entries', 'store_profile_items', 'agent_memories', 'dataset_store_bindings']) {
+        'task_semantic_contexts', 'analysis_task_stores', 'industry_entries', 'store_profile_items', 'agent_memories', 'dataset_store_bindings',
+        'wiki_articles', 'wiki_drafts', 'wiki_topics', 'wiki_log', 'wiki_ingested']) {
         db.prepare(`DELETE FROM ${table} WHERE store_id = ?`).run(id);
       }
       db.prepare('DELETE FROM stores WHERE id = ?').run(id);
@@ -991,6 +997,7 @@ export function createSemantics(path: string) {
     return snapshot.issues.length || input.reuse ? snapshot : prioritize(snapshot, queryMetrics(input.dataset, snapshot.context));
   }
   const evolution = createEvolution(db, { transaction, getStore, getBinding, getSnapshot, entries, cleanEntry, writeEntry, actionCandidates });
+  const wiki = createWiki(db, { transaction, getStore, entries });
   function analyzeRound(input: ResolveInput & { roundId: string; title: string; retryRoundId?: string; userMessage?: string; question?: string }) {
     checkText(input.taskId, '任务标识', 200);
     lockAnalysisTask(input.taskId, input.dataset, input.context);
@@ -1017,7 +1024,7 @@ export function createSemantics(path: string) {
     }
     return { snapshot, report, newCalls };
   }
-  return { close: () => db.close(), evolution, analyzeRound, analysisStores, lockAnalysisTask, requireActiveStore, workspace, saveStore, changeStoreStatus, purgeStore, clearStoreFiles, assertDatasetStoreActive, bind, saveEntry, saveWorkspaceEntry, history, propose, resolve, resolveDemo, prioritize, attachmentExperience, matchAction, getSnapshot, rememberReply, changeMemoryStatus, changeBackgroundStatus, memoryOverview, queueMemory, memoryPending, publishMemory, organizeExplicit, memoryQueueStores: memory.queueStores,
+  return { close: () => db.close(), evolution, wiki, analyzeRound, analysisStores, lockAnalysisTask, requireActiveStore, workspace, saveStore, changeStoreStatus, purgeStore, clearStoreFiles, assertDatasetStoreActive, bind, saveEntry, saveWorkspaceEntry, history, propose, resolve, resolveDemo, prioritize, attachmentExperience, matchAction, getSnapshot, rememberReply, changeMemoryStatus, changeBackgroundStatus, memoryOverview, queueMemory, memoryPending, publishMemory, organizeExplicit, memoryQueueStores: memory.queueStores,
     assistant: { lock: lockFill, target: readAssistantTarget, state: assistantState, deleteSession: deleteAssistantSession,
       propose: proposeFill, edit: editFill, editStore: editStoreFill, refresh: refreshFill, confirm: confirmFill } };
 }

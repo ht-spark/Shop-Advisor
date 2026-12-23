@@ -504,7 +504,7 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
           sidebar={!sidebarVisible && <button type="button" className="text-button task-sidebar-icon task-sidebar-open" aria-label="展开任务侧栏"
             aria-controls="analysis-tasks" aria-expanded={sidebarVisible} ref={sidebarToggle} onClick={openSidebar}><PanelLeft size={18} aria-hidden="true" /></button>} />
           : semantics ? <SemanticsWorkspace key={JSON.stringify(semantics)} dataset={dataset} selection={semantics} modelId={flow.model?.id}
-          activeStore={stores.find(({ id }) => id === storeId)} storeOptions={storeOptions} selectStore={selectStore} openStoreManager={openStoreManager}
+          activeStore={stores.find(({ id }) => id === storeId)} storeOptions={storeOptions} selectStore={selectStore}
           close={closeSemantics} returnLabel={returnLabel} revision={semanticsRevision} changed={refreshSemantics} openExperience={openSemantics} showTask={(id, roundId, relatedId) => {
             if (!flow.tasks.some((item) => item.id === id)) return false;
             switchTask(id);

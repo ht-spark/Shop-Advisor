@@ -214,7 +214,7 @@ export function AppSettings({ preferences, update, models, selectedModel, webSea
             </div>}
           </li>)}
         </ul>}
-        {!models.length && !showForm && <p className="settings-model-empty">暂无已保存的模型。新增后可在分析和看板编辑中选择。</p>}
+        {!models.length && !showForm && <p className="settings-model-empty">暂无已保存的模型。</p>}
         {notice && <p className="form-caption" role="status">{notice}</p>}
         {!showForm && error && <p className="form-error" role="alert">{error}</p>}
         {showForm && <form className="api-form" onSubmit={saveApi}>

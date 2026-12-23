@@ -4,7 +4,7 @@ html, body { overflow-x: clip; }
 html { scrollbar-color: var(--color-muted) var(--color-paper); scroll-padding-top: calc(100px + var(--space-md)); }
 body {
   margin: 0;
-  background: var(--gradient-canvas) no-repeat var(--color-paper);
+  background: var(--color-paper);
   color: var(--color-ink);
   font-family: var(--font-body);
   font-size: var(--text-md);
