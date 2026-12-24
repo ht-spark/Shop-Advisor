@@ -1,0 +1,18 @@
+[
+ {
+  "mode": "redesign",
+  "depth": "full",
+  "scope": "app",
+  "shape": "app screen",
+  "theme": "brand",
+  "axes": "warm paper/sans/ink",
+  "nav": "kept",
+  "imagery": "none",
+  "photos": [],
+  "entry": "src/ActionProgressView.tsx",
+  "signature": "Next review date beside execution notes, schedule first on mobile",
+  "waived": [],
+  "prompt": "重新设计查看进度详情页，调整排版",
+  "date": "2026-12-24"
+ }
+]

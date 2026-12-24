@@ -11,6 +11,8 @@ import { stripVTControlCharacters } from 'node:util';
 import { createSemantics, SemanticError } from '../server/businessSemantics';
 import { createPiHandler } from '../server/piServer';
 import type { ExperienceOperation, FeedbackContent, ReviewInput } from '../src/evolution';
+import type { ActionProgress, ProgressReview, ProgressVersion } from '../src/actionProgress';
+import { progressOverview } from '../src/progressOverview';
 import type { NativeEvent } from '../server/nativeWorkspace';
 import { analyze, demoDataset, demoReviewDataset, describeInsight, type Report } from '../src/demo';
 import { taskBelongsToStore, type AnalysisTask } from '../src/analysisTasks';
@@ -2097,6 +2099,94 @@ test('永久删除店铺清理关联记录与文件，保留另一家店铺并�
   db = createSemantics(path);
   assert.deepEqual(db.purgeStore(renamed), deleted);
   assert.deepEqual(db.analysisStores().stores.map(({ id }) => id), [other.id]);
+});
+
+test('进度监控大屏按门店日期区分待回看、已回看和逾期，同一跟踪多次回看只计一次', (t) => {
+  const db = openDatabase(t);
+  const { taskId, roundId } = runRuleRound(db, 'orders');
+  const action = db.evolution.chooseAction(taskId, roundId, 'stockout');
+  const original = db.evolution.progress.start({ storeId: action.context.storeId, taskId, roundId, actionId: action.id });
+  const checkedAt = '2026-12-31T16:01:00Z';
+  const check: ProgressReview = { checkedAt, automatic: true, window: '2026-12-31', gap: '未导入订单' };
+  const row = (id: string, nextDate: string, reviews: ProgressReview[] = []): ActionProgress =>
+    ({ ...original, id, versions: [{ ...original.versions[0], nextDate, reviews }] });
+  const records = [row('due', '2027-01-01'), row('late', '2026-12-31'), row('later', '2027-01-08'),
+    row('checked', '2027-01-04', [check, { ...check, window: '2026-12-30', automatic: false }]),
+    row('previous', '2027-01-07', [{ ...check, checkedAt: '2026-12-31T15:59:59Z' }]),
+    { ...row('closed', '2027-01-01'), ended: true }, { ...row('deleted', '2027-01-01', [check]), deletedAt: checkedAt }];
+  const now = new Date('2026-12-31T16:05:00Z');
+  const result = progressOverview(records, 'Asia/Shanghai', now);
+  assert.equal(result.today, '2027-01-01');
+  assert.equal(result.all.length, 6);
+  assert.equal(result.waiting.length, 5);
+  assert.deepEqual(result.due.map(({ record }) => record.id), ['due']);
+  assert.deepEqual(result.reviewed.map(({ record }) => record.id), ['checked']);
+  assert.deepEqual(result.overdue.map(({ record }) => record.id), ['late']);
+  assert.deepEqual(result.missing.map(({ record }) => record.id), ['checked', 'previous']);
+  assert.deepEqual(result.days.map(({ rows }) => rows.length), [1, 0, 0, 1, 0, 0, 1]);
+  const earlier = progressOverview(records, 'America/New_York', now);
+  assert.equal(earlier.today, '2026-12-31');
+  assert.equal(earlier.reviewed.length, 2);
+  assert.equal(earlier.due[0].record.id, 'late');
+  assert.equal(earlier.overdue.length, 0);
+  assert.equal(progressOverview([], '', now).today, result.today);
+});
+
+test('进度监控大屏只为执行中的版本排期，已结束和历史版本的入库与回看仍可定位', (t) => {
+  const db = openDatabase(t);
+  const { taskId, roundId } = runRuleRound(db, 'orders');
+  const action = db.evolution.chooseAction(taskId, roundId, 'stockout');
+  const record = db.evolution.progress.start({ storeId: action.context.storeId, taskId, roundId, actionId: action.id });
+  const now = new Date('2026-12-24T06:00:00Z');
+  const version = (id: string, state?: NonNullable<ProgressVersion['outcome']>['state']): ProgressVersion => ({
+    ...record.versions[0], action: { ...record.versions[0].action, id }, nextDate: '2026-12-24', reviews: [],
+    outcome: state && { feedbackId: id, feedbackVersion: 1, entryId: id, state, note: '' },
+  });
+  const old = version('old', 'published');
+  old.reviews.push({ checkedAt: now.toISOString(), automatic: false, window: '2026-12-20' });
+  const current = version('current', 'withdrawn');
+  const planned = version('planned');
+  delete planned.action.executedOn;
+  const rows = [{ ...record, activeId: 'current', versions: [old, current, planned] },
+    { ...record, id: 'done', ended: true, activeId: 'done', versions: [version('first', 'published'), version('done', 'published')] },
+    ...(['pending', 'review'] as const).map((state) => ({ ...record, id: state, activeId: state, versions: [version(state, state)] }))];
+  const result = progressOverview(rows, '', now);
+  assert.deepEqual(result.due.map(({ version }) => version.action.id), ['current']);
+  assert.deepEqual(result.published.map(({ version }) => version.action.id), ['old', 'done']);
+  assert.equal(result.reviewed[0].version, old);
+  assert.equal(result.reviewed[0].nextDate, undefined);
+  old.outcome!.state = 'withdrawn';
+  assert.equal(progressOverview(rows, '', now).published.length, 1);
+});
+
+test('进度监控大屏在经验库复核后更新已入库数，撤回后恢复排期', (t) => {
+  const db = openDatabase(t);
+  const { progress } = db.evolution;
+  const { taskId, roundId } = runRuleRound(db, 'orders');
+  const action = db.evolution.chooseAction(taskId, roundId, 'stockout');
+  const storeId = action.context.storeId;
+  const started = progress.start({ storeId, taskId, roundId, actionId: action.id });
+  const identity = { storeId, id: started.id, actionId: action.id, method: 'owner' as const };
+  const first = progress.confirm(identity);
+  const revised = progress.revise({ ...identity, plan: { title: '新版', detail: '改为每次少量补货。' }, change: '减少损耗' });
+  const second = { ...identity, actionId: revised.versions[1].action.id };
+  progress.start({ ...second, taskId, roundId, executedOn: '2026-11-29' });
+  const pending = progress.confirm(second).versions[1].outcome!;
+  assert.equal(pending.state, 'review');
+  const summary = () => progressOverview(progress.list(storeId), '', new Date('2026-11-30T08:00:00Z'));
+  assert.equal(summary().published[0].version.action.id, action.id);
+  assert.equal(summary().waiting.length, 0);
+  const draft = db.evolution.lookupDraft(pending.entryId!)!;
+  const approved = db.evolution.saveDraft({ requestId: randomUUID(), storeId, draftId: draft.id, expectedVersion: draft.version,
+    input: { ...draft.entry, status: 'enabled', exception: '仅限工作日下午' } });
+  assert.notEqual(approved.memoryId, first.versions[0].outcome!.entryId);
+  assert.equal(summary().published.length, 1);
+  assert.equal(summary().published[0].version.outcome?.entryId, approved.memoryId);
+  progress.withdraw(identity);
+  assert.equal(summary().published.length, 1);
+  progress.withdraw(second);
+  assert.equal(summary().published.length, 0);
+  assert.equal(summary().waiting.length, 1);
 });
 
 test('进度监控按版本回看并只在有效确认后入库', async (t) => {

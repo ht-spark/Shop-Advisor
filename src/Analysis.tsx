@@ -279,7 +279,8 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
     description: [store.scope === 'demo' ? '演示' : undefined,
       stores.some((item) => item.id !== store.id && item.name === store.name && item.scope === store.scope) ? store.id.slice(0, 8) : undefined].filter(Boolean).join(' · ') || undefined,
   }));
-  const storeName = storeOptions.find((item) => item.value === storeId)?.label;
+  const activeStore = stores.find(({ id }) => id === storeId);
+  const storeName = activeStore?.name;
   const ready = Boolean(storeId && analysisDataset && !storeLoading && !storeError && flow.model);
 
   useLayoutEffect(() => { following.current = true; }, [task?.id]);
@@ -318,9 +319,9 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
 
   const openSemantics = useCallback((selection: SemanticSelection = {}) => {
     if (selection.storeId && selection.storeId !== storeId) return;
-    onSemantics({ ...selection, storeId, scope: stores.find(({ id }) => id === storeId)?.scope });
+    onSemantics({ ...selection, storeId, scope: activeStore?.scope });
     if (compact) setSidebarVisible(false);
-  }, [compact, onSemantics, storeId, stores]);
+  }, [compact, onSemantics, storeId, activeStore?.scope]);
 
   useEffect(() => { if (semantics && compact) setSidebarVisible(false); }, [semantics, compact]);
 
@@ -494,7 +495,7 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
         openProgress={() => openProgress()} workspace={semantics ? (semantics.tab === 'experience' || semantics.tab === 'memory' ? semantics.tab : 'semantics') : progress ? 'progress' : undefined} />
       {compact && sidebarVisible && <button type="button" className="task-sidebar-backdrop" aria-label="关闭任务侧栏" tabIndex={-1} onClick={closeSidebar} />}
       <section className="analysis-main" aria-labelledby={semantics ? 'semantic-title' : progress ? 'progress-title' : 'page-title'} inert={compact && sidebarVisible}>
-        {progress && !semantics ? <ActionProgressView key={storeId} storeId={storeId ?? ''} selected={progress.id} selectedVersion={progress.actionId}
+        {progress && !semantics ? <ActionProgressView key={storeId} store={activeStore} selected={progress.id} selectedVersion={progress.actionId}
           storePicker={<OptionPicker label="选择门店" value={storeId ?? ''} options={storeOptions} onChange={switchStore} disabled={reading || storeLoading}
             summary={storeName ?? (storeLoading ? '读取门店…' : '选择门店')} icon={<Store size={16} aria-hidden="true" />} />}
           back={() => { onProgress(); requestAnimationFrame(() => title.current?.focus()); }} open={openProgress} follow={followProgress}
@@ -504,7 +505,7 @@ export default function Analysis({ flow, dataset, context, stores, storeId, sele
           sidebar={!sidebarVisible && <button type="button" className="text-button task-sidebar-icon task-sidebar-open" aria-label="展开任务侧栏"
             aria-controls="analysis-tasks" aria-expanded={sidebarVisible} ref={sidebarToggle} onClick={openSidebar}><PanelLeft size={18} aria-hidden="true" /></button>} />
           : semantics ? <SemanticsWorkspace key={JSON.stringify(semantics)} dataset={dataset} selection={semantics} modelId={flow.model?.id}
-          activeStore={stores.find(({ id }) => id === storeId)} storeOptions={storeOptions} selectStore={selectStore}
+          activeStore={activeStore} storeOptions={storeOptions} selectStore={selectStore}
           close={closeSemantics} returnLabel={returnLabel} revision={semanticsRevision} changed={refreshSemantics} openExperience={openSemantics} showTask={(id, roundId, relatedId) => {
             if (!flow.tasks.some((item) => item.id === id)) return false;
             switchTask(id);

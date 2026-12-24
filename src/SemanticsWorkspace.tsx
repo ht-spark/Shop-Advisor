@@ -701,7 +701,6 @@ export default function SemanticsWorkspace({ dataset, selection, close, changed,
         </div>
       </header>
 
-      {library && libraryView === 'entries' && <p className="experience-library-note">分析智能体会参考本门店已启用、且适用条件匹配的经验。</p>}
       {library && store && <div className="semantic-tabs" role="group" aria-label="经验库视图">
         <button type="button" aria-pressed={libraryView === 'wiki'} onClick={() => setLibraryView('wiki')}>知识库</button>
         <button type="button" aria-pressed={libraryView === 'entries'} onClick={() => setLibraryView('entries')}>经验条目</button>

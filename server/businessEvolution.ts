@@ -64,6 +64,7 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
   const lookupRound = (id: string) => one<StoredRound>('SELECT value FROM evolution_rounds WHERE id = ?', id);
   const lookupFeedback = (id: string) => one<Feedback>('SELECT value FROM evolution_feedback WHERE id = ?', id);
   const lookupDraft = (id: string) => one<ExperienceDraft>('SELECT value FROM evolution_drafts WHERE id = ?', id);
+  const draftForFeedback = (id: string, version: number) => one<ExperienceDraft>('SELECT value FROM evolution_drafts WHERE feedback_id = ? AND feedback_version = ?', id, version);
   const actionsFor = (id: string) => many<ActionRecord>('SELECT value FROM evolution_actions WHERE round_id = ? ORDER BY ordinal', id);
   const draftsFor = (storeId: string) => many<ExperienceDraft>('SELECT value FROM evolution_drafts WHERE store_id = ?', storeId);
   const memoryUses = (storeId: string, id: string) => {
@@ -302,7 +303,7 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
   function draftSeed(id: string, version: number) {
     const feedback = lookupFeedback(id);
     if (!feedback || feedback.version !== version) return fail('该反馈已有更新，请从新版本生成草稿。', 409);
-    const existing = one<ExperienceDraft>('SELECT value FROM evolution_drafts WHERE feedback_id = ? AND feedback_version = ?', id, version);
+    const existing = draftForFeedback(id, version);
     const round = requireRound(feedback.taskId, feedback.roundId);
     const { content } = feedback;
     const context = round.context;
@@ -343,7 +344,7 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
   function generateDraft(started: ReturnType<typeof draftSeed>, method: ExperienceDraft['method'], suggested?: Partial<EntryInput>) {
     return deps.transaction(() => {
       const { seed, feedback } = started;
-      const existing = one<ExperienceDraft>('SELECT value FROM evolution_drafts WHERE feedback_id = ? AND feedback_version = ?', feedback.id, feedback.version);
+      const existing = draftForFeedback(feedback.id, feedback.version);
       if (existing) return existing;
       const fields = suggested ? { title: suggested.title ?? seed.title, description: suggested.description ?? seed.description, exception: suggested.exception } : {};
       const input = deps.cleanEntry({ ...seed, ...fields });
@@ -602,7 +603,7 @@ export function createEvolution(db: DatabaseSync, deps: Dependencies) {
   const progress = createProgress(db, { transaction: deps.transaction, getStore: deps.getStore, getBinding: deps.getBinding,
     requireRound, actionTarget, updateAction, measureReview: (round, action, input) => measureReview(round, action, input, true), saveActionReview,
     actionFeedback: (roundId, id) => one<Feedback>("SELECT value FROM evolution_feedback WHERE round_id = ? AND target_id = ? AND kind = 'action'", roundId, id),
-    saveFeedback: (body) => saveFeedback(body, true), draftSeed, generateDraft, saveDraft,
+    saveFeedback: (body) => saveFeedback(body, true), draftForFeedback, draftSeed, generateDraft, saveDraft,
     insertAction: (roundId, action) => {
       db.prepare('INSERT INTO evolution_actions VALUES (?, ?, ?, ?)').run(action.id, roundId, actionsFor(roundId).length + 1, JSON.stringify(action));
       db.prepare('INSERT INTO evolution_action_revisions VALUES (?, ?, ?)').run(action.id, action.version, JSON.stringify(action));

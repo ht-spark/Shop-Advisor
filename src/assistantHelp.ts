@@ -15,7 +15,7 @@ const topics = [
   { id: 'attachments', page: 'analysis', title: '上传附件与查询商品明细', section: '上传附件与查询商品明细', terms: ['附件', '上传文件', '上传图片', '上传pdf', '扫描版', '商品明细', '上传表格', '上传excel', '工作表', '工作簿', '商品销量', '单品销量', '文件大小'], navigation: ['analysis', '前往分析与建议'] },
   { id: 'skills', page: 'analysis', title: '选择与上传技能', section: '选择与上传技能', terms: ['技能', 'skill', '上传技能', '技能压缩包', '管理技能', '重新加载技能'], navigation: ['analysis', '前往分析与建议'] },
   { id: 'commands', page: 'analysis', title: '会话与导出命令', section: '会话与导出命令', terms: ['会话命令', '导出对话', '导出分析', '导出会话', '/export', '/help', '/reload', '/compact', '压缩上下文'], navigation: ['analysis', '前往分析与建议'] },
-  { id: 'progress', page: 'progress', title: '跟踪行动并回看效果', section: '跟踪行动效果', terms: ['进度监控', '回看', '方案新版', '后续订单', '导入后续订单', '跟踪行动', '行动进度', '确认有效', '方案有效', '已执行', '试做', '方案版本', '行动效果', '结束跟踪', '补录订单', '跟踪记录'], navigation: ['progress', '前往进度监控'] },
+  { id: 'progress', page: 'progress', title: '跟踪行动并回看效果', section: '跟踪行动效果', terms: ['进度监控', '大屏模式', '回看日程', '已逾期', '待补数据', '回看', '方案新版', '后续订单', '导入后续订单', '跟踪行动', '行动进度', '确认有效', '方案有效', '已执行', '试做', '方案版本', '行动效果', '结束跟踪', '补录订单', '跟踪记录'], navigation: ['progress', '前往进度监控'] },
   { id: 'profile', page: 'semantics', title: '维护门店档案与术语', section: '业务背景', terms: ['业务背景', '门店档案', '术语', '营业安排', '经营约束', '渠道别名', '商品别名', '绑定到所选门店'], navigation: ['profile', '前往门店档案'] },
   { id: 'slots', page: 'semantics', title: '设置下午茶等常用时段', section: '设置常用时段', terms: ['下午茶', '常用时段', '下午的时间', '修改下午', '时段设置', '设置时段', '时段'], navigation: ['slots', '前往常用时段'] },
   { id: 'knowledge', page: 'semantics', title: '补充行业知识', section: '业务背景', terms: ['行业知识', '新增补充条目', '商品分类'], navigation: ['knowledge', '前往行业知识'] },

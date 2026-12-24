@@ -23,3 +23,10 @@ export type ProgressConfirmation = ProgressIdentity & { note?: string } & ({ met
 export type ProgressStart = { storeId: string; taskId: string; roundId: string; actionId: string; executedOn?: string };
 export type ProgressSettings = ProgressIdentity & { frequency: number };
 export type ProgressRevision = ProgressIdentity & { roundId?: string; plan: Pick<ActionPlan, 'title' | 'detail'>; change: string };
+
+// Only the executing version participates in the automatic review schedule.
+export function nextReviewDate(item: ActionProgress, version: ProgressVersion) {
+  if (item.deletedAt || item.ended || item.activeId !== version.action.id || !version.action.executedOn) return;
+  if (version.outcome && version.outcome.state !== 'withdrawn') return;
+  return version.nextDate;
+}

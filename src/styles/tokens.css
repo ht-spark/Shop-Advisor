@@ -21,7 +21,7 @@
   --text-title: 1rem;
   --text-strong: 1.5rem;
   --text-display: 2.375rem;
-  --text-workspace-title: 1.875rem;
+  --text-workspace-title: var(--text-strong);
   --text-figure: 2.875rem;
   --gutter: 30px;
   --surface-width: 108rem;

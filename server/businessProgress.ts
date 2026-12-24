@@ -4,7 +4,7 @@ import { SemanticError } from './businessSemantics';
 import { demoReviewDataset } from '../src/demo';
 import { canTrackAction } from '../src/evolution';
 import { dateCount, datesIn, includesDate, isDate, shiftDate, type Dataset, type DateRange } from '../src/orders';
-import { progressMetrics, type ActionProgress, type ProgressConfirmation, type ProgressIdentity, type ProgressMetric, type ProgressReview, type ProgressRevision, type ProgressSettings, type ProgressStart, type ProgressVersion } from '../src/actionProgress';
+import { nextReviewDate, progressMetrics, type ActionProgress, type ProgressConfirmation, type ProgressIdentity, type ProgressMetric, type ProgressReview, type ProgressRevision, type ProgressSettings, type ProgressStart, type ProgressVersion } from '../src/actionProgress';
 import type { ActionRecord, DraftSave, ExperienceDraft, Feedback, FeedbackContent, FeedbackRequest, ReviewInput, ReviewMeasurement, RoundRecord } from '../src/evolution';
 import type { DatasetBinding, EntryInput, SemanticEntry, SemanticStore } from '../src/semantics';
 
@@ -28,6 +28,7 @@ type Dependencies = {
   saveActionReview: (action: ActionRecord, measurement: ReviewMeasurement) => ActionRecord;
   actionFeedback: (roundId: string, id: string) => Feedback | undefined;
   saveFeedback: (body: FeedbackRequest) => Feedback;
+  draftForFeedback: (id: string, version: number) => ExperienceDraft | undefined;
   draftSeed: (id: string, version: number) => DraftSeed;
   generateDraft: (seed: DraftSeed, method: 'template') => ExperienceDraft;
   saveDraft: (input: DraftSave) => ExperienceDraft;
@@ -61,15 +62,28 @@ export function createProgress(db: DatabaseSync, deps: Dependencies) {
     const values = new Intl.DateTimeFormat('en-CA', { timeZone: store.timeZone || 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(now);
     return ['year', 'month', 'day'].map((key) => values.find(({ type }) => type === key)?.value).join('-');
   }
+  function readProgress(value: unknown) {
+    const item = JSON.parse(String(value)) as ActionProgress;
+    // A conflicting draft can be published later from the experience library.
+    for (const version of item.versions) {
+      const { outcome } = version;
+      if (outcome?.state !== 'review' && outcome?.state !== 'pending') continue;
+      const draft = deps.draftForFeedback(outcome.feedbackId, outcome.feedbackVersion);
+      if (draft?.status === 'published' && draft.memoryId && draft.entry.storeId === item.storeId) {
+        version.outcome = { ...outcome, state: 'published', entryId: draft.memoryId };
+      }
+    }
+    return item;
+  }
   function list(storeId: string): ActionProgress[] {
     storeFor(storeId);
     return db.prepare("SELECT value FROM action_progress WHERE store_id = ? AND json_extract(value, '$.deletedAt') IS NULL ORDER BY json_extract(value, '$.updatedAt') DESC")
-      .all(storeId).map(({ value }) => JSON.parse(String(value)) as ActionProgress);
+      .all(storeId).map(({ value }) => readProgress(value));
   }
   function get(body: { storeId: string; id: string }, includeDeleted = false) {
     storeFor(body.storeId);
     const row = db.prepare('SELECT value FROM action_progress WHERE id = ? AND store_id = ?').get(body.id, body.storeId);
-    const item = row ? JSON.parse(String(row.value)) as ActionProgress : undefined;
+    const item = row ? readProgress(row.value) : undefined;
     return item && (includeDeleted || !item.deletedAt) ? item : fail('找不到这条进度记录。', 404);
   }
   function getVersion(item: ActionProgress, id: string) {
@@ -270,14 +284,15 @@ export function createProgress(db: DatabaseSync, deps: Dependencies) {
       const item = JSON.parse(String(value)) as ActionProgress;
       const store = deps.getStore(item.storeId);
       const version = activeVersion(item);
-      if (!store || store.deletedAt || item.deletedAt || item.ended || !version.nextDate || (version.outcome && version.outcome.state !== 'withdrawn')) continue;
+      const next = nextReviewDate(item, version);
+      if (!store || store.deletedAt || !next) continue;
       // Use the latest completed scheduled window on restart. The next date stays on the same cadence.
       const localDate = today(store, now);
       const demoEnd = item.scope === 'demo' && version.action.source !== 'workbook' ? shiftDate(demoReviewDataset(version.action.context).range.end, 1) : localDate;
       const date = demoEnd < localDate ? demoEnd : localDate;
-      if (date < version.nextDate) continue;
-      const elapsed = dateCount({ start: version.nextDate, end: date }) - 1;
-      const latest = shiftDate(version.nextDate, Math.floor(elapsed / item.frequency) * item.frequency);
+      if (date < next) continue;
+      const elapsed = dateCount({ start: next, end: date }) - 1;
+      const latest = shiftDate(next, Math.floor(elapsed / item.frequency) * item.frequency);
       try { await review({ id: item.id, storeId: item.storeId, actionId: version.action.id }, analyze, now, latest); }
       catch (error) { console.error('Scheduled action review failed', error); }
     }

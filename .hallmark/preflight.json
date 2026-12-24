@@ -1,0 +1,13 @@
+{
+  "scanned": "2026-12-24",
+  "findings": {
+    "fonts": "Geist Variable and localized Chinese system fonts with existing user preferences (src/styles/tokens.css:101-112)",
+    "palette": "Warm paper, ink, hairline rules, restrained interaction states (src/styles/tokens.css:43-78; .impeccable.md:14-26)",
+    "motion": "Native disclosure, CSS, reduced-motion defaults (src/styles/base.css:39-52)",
+    "spacing": "Existing project spacing scale, 2 through 64px, fixed type steps (src/styles/tokens.css:4-27)",
+    "framework": "React 19, TypeScript, Vite and Lucide (package.json:8,25,30-31,44-45)",
+    "screen": "App screen, modern-minimal: ?view=analysis > 进度监控 > 查看进度 (src/Analysis.tsx:498; src/ActionProgressView.tsx:111,220)"
+  },
+  "preserve": ["门店、标题与方案版本", "已有数据、字段及所有操作", "站点导航、监控大屏与全局样式"],
+  "introduce": ["首屏回看时间与当前进度", "方案与回看分区", "可展开的设置与调整", "独立的结束、删除操作层级"]
+}

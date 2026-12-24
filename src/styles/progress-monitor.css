@@ -1,0 +1,132 @@
+/* The counters and the calendar share one set of ledger rules. */
+.progress-board {
+  --monitor-inset: var(--space-lg);
+  --monitor-label: var(--text-md);
+  --monitor-number: 3.5rem;
+  --monitor-plot: 3.25rem;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+.progress-board-tools, .progress-sync, .progress-results-heading, .progress-caption, .progress-exceptions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+.progress-board-tools { justify-content: space-between; flex-wrap: wrap; margin-block-end: var(--space-xs); }
+.progress-board-tools .button, .progress-sync .text-button { min-height: 34px; }
+.progress-sync { color: var(--color-muted); font-size: var(--text-xs); }
+.progress-sync > svg, .progress-sync time { color: var(--color-ink-2); }
+.progress-sync span { padding-inline-start: var(--space-xs); margin-inline-start: var(--space-2xs); border-inline-start: 1px solid var(--color-rule); line-height: 1.15; }
+.progress-sync .text-button { width: 34px; margin-inline-start: calc(-1 * var(--space-2xs)); }
+.progress-counters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border-block-start: 2px solid var(--color-ink); }
+.progress-counters button, .progress-week button {
+  background: none;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+  cursor: pointer;
+  outline-offset: -3px;
+  transition: background-color 150ms ease-out;
+}
+.progress-counters button {
+  padding: var(--monitor-inset);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  text-align: start;
+}
+.progress-counters button + button { border-inline-start: 1px solid var(--color-rule); }
+.progress-caption { font-weight: var(--weight-medium); color: var(--color-ink-2); font-size: var(--monitor-label); line-height: 1.4; letter-spacing: normal; }
+.progress-caption svg { color: var(--color-muted); }
+.progress-counters .metric-value { margin: 0; font-size: var(--monitor-number); font-weight: 550; line-height: 1; gap: var(--space-xs); }
+.progress-counters .metric-unit { font-weight: 400; font-size: var(--text-sm); }
+.progress-schedule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 3fr);
+  border-block: 1px solid var(--color-rule);
+  background: var(--color-paper);
+}
+.progress-agenda { display: flex; flex-direction: column; justify-content: center; gap: var(--space-md); padding: var(--monitor-inset); }
+.progress-agenda p { color: var(--color-muted); font-size: var(--text-xs); }
+.progress-agenda p span { display: block; color: var(--color-ink); font-weight: var(--display-weight); font-size: var(--text-section); }
+.progress-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); margin: var(--space-md) var(--monitor-inset) var(--space-md) 0; }
+.progress-week button { display: flex; flex-direction: column; align-items: stretch; padding-block: var(--space-2xs); }
+.progress-column {
+  display: flex;
+  flex-direction: column;
+  justify-content: end;
+  align-items: center;
+  height: calc(var(--monitor-plot) + 1.5rem);
+  border-block-end: 1px solid var(--color-rule);
+  padding-block-start: 1.5rem;
+}
+.progress-column strong { line-height: 1.5rem; font-size: var(--text-sm); }
+.progress-column:empty::after { content: ''; width: 25%; height: 2px; background: var(--color-chart-previous); }
+.progress-bar { flex: none; min-height: 2px; width: min(38%, 3rem); background: var(--color-ink); }
+.progress-day { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 0 var(--space-6); margin-block-start: var(--space-xs); color: var(--color-ink-2); font-size: var(--text-xs); }
+.progress-day time { color: var(--color-muted); }
+.progress-week [aria-current='date'] .progress-day { font-weight: var(--display-weight); color: var(--color-ink); }
+@media (hover: hover) {
+  .progress-counters button:hover, .progress-week button:hover, .progress-sync .text-button:hover { background: var(--color-paper-2); }
+}
+.progress-counters button[aria-pressed='true'], .progress-week button[aria-pressed='true'] { background: var(--color-paper-selected); box-shadow: inset 0 -2px var(--color-ink); }
+.progress-results-heading { margin-block: var(--space-md) var(--space-6); min-height: 36px; flex-wrap: wrap; }
+.progress-results-heading h2 { display: flex; align-items: baseline; gap: var(--space-sm); font-size: var(--text-section); }
+.progress-results-heading h2 span { font-size: var(--text-sm); font-weight: 400; color: var(--color-muted); }
+.progress-clear.text-button, .progress-exceptions .text-button { font-size: var(--text-xs); min-height: 32px; }
+.progress-clear.text-button, .progress-exceptions [aria-pressed='true'] { background: var(--color-paper-selected); color: var(--color-ink); }
+.progress-exceptions { margin-inline-start: auto; }
+.progress-record.semantic-row { grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: var(--space-lg); padding-block: var(--space-md); }
+.progress-record time { white-space: nowrap; }
+.progress-record .semantic-row-description:empty { display: none; }
+.progress-record .progress-row-actions { grid-column: -2; }
+
+/* A focused, read-only display for a second screen, including browsers without fullscreen access. */
+.progress-display { margin: 0; padding: 0; border: 0; width: 100%; height: 100%; max-width: none; max-height: none; color: var(--color-ink); background: var(--color-paper-raised); }
+.progress-display-body {
+  container: semantic-workspace / inline-size;
+  height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  background: var(--color-paper-raised);
+  padding: var(--space-lg) var(--gutter);
+}
+.progress-display .progress-board-tools h2 { margin-inline-end: auto; font-size: var(--text-workspace-title); }
+.progress-display .progress-board-tools { margin-block-end: var(--space-lg); }
+@container semantic-workspace (min-width: 60rem) {
+  .progress-display .progress-board { --monitor-inset: var(--space-32); --monitor-number: 5.5rem; --monitor-label: var(--text-section); --monitor-plot: 6rem; }
+  .progress-display :is(.progress-sync, .progress-day, .progress-record .semantic-meta, .progress-agenda p) { font-size: var(--text-md); }
+  .progress-display :is(.progress-column strong, .progress-record h3, .progress-record .semantic-row-description) { font-size: var(--text-section); }
+  .progress-display .progress-agenda p span { font-size: var(--text-workspace-title); }
+}
+@container semantic-workspace (max-width: 54rem) {
+  .progress-board { --monitor-inset: var(--space-md); --monitor-label: var(--text-sm); --monitor-number: 2.875rem; }
+  .progress-day { flex-direction: column; align-items: center; }
+  .progress-record.semantic-row { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2xs) var(--space-md); }
+  .progress-record .progress-row-actions { grid-column: 2; grid-row: 1 / span 2; }
+}
+@container semantic-workspace (max-width: 42rem) {
+  .progress-board { --monitor-number: 2.5rem; --monitor-plot: 2.25rem; }
+  .progress-counters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .progress-counters button { gap: var(--space-xs); }
+  .progress-counters button:nth-child(3) { border-inline-start: 0; }
+  .progress-counters button:nth-child(n + 3) { border-block-start: 1px solid var(--color-rule); }
+  .progress-schedule { grid-template-columns: minmax(0, 1fr); }
+  .progress-agenda { flex-direction: row; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: var(--space-2xs); padding-block-end: 0; }
+  .progress-agenda p span { display: inline; font-size: var(--text-xs); margin-inline-start: var(--space-xs); }
+  .progress-week { margin: var(--space-xs) var(--space-xs) var(--space-sm); }
+}
+@container semantic-workspace (max-width: 31rem) {
+  .progress-sync > span { display: none; }
+  .progress-board-tools .button { font-size: var(--text-xs); gap: var(--space-6); padding-inline: var(--space-xs); }
+  .progress-record.semantic-row { grid-template-columns: minmax(0, 1fr); padding: var(--space-sm) 0; }
+  .progress-record .progress-row-actions { grid-column: 1; grid-row: auto; justify-content: space-between; }
+  .progress-record .progress-row-actions > :first-child { padding-inline-start: 0; }
+}
+@container semantic-workspace (max-width: 22rem) {
+  .progress-board { --monitor-inset: var(--space-sm); }
+  .progress-caption { gap: var(--space-2xs); font-size: var(--text-xs); }
+  .progress-sync > svg, .progress-caption svg { display: none; }
+  .progress-day { font-size: 0.75rem; }
+}
